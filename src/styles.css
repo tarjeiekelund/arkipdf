@@ -1112,6 +1112,41 @@ legend {
   margin: 0;
 }
 
+.size-breakdown {
+  display: grid;
+  grid-template-columns: max-content 1fr 4.5em;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+}
+
+.size-breakdown > :not(.size-row) {
+  grid-column: 1 / -1;
+}
+
+/* Radene deler rutenettet, så søylene starter likt og kan sammenlignes. */
+.size-row {
+  display: contents;
+}
+
+.size-bar {
+  height: 6px;
+}
+
+.size-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+  background: var(--accent);
+}
+
+.size-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .choice {
   display: flex;
   align-items: flex-start;

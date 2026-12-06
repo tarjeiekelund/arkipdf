@@ -133,6 +133,12 @@ export async function writeFile(path: string, bytes: Uint8Array): Promise<void> 
   await invoke("write_file", bytes, { headers: { path: encodeURIComponent(path) } });
 }
 
+/** Stiene som finnes fra før (alltid tom i nettleseren, der filene lastes ned). */
+export async function existingFiles(paths: string[]): Promise<string[]> {
+  if (!isTauri || !paths.length) return [];
+  return invoke<string[]>("existing_files", { paths });
+}
+
 export async function openFile(path: string): Promise<OpenedFile> {
   return { path, name: baseName(path), bytes: await readFile(path) };
 }

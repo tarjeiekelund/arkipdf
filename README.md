@@ -19,8 +19,9 @@ Appen het tidligere Blad. Mål som er lagret i PDF-er med Blad, leses som før.
 | Slå sammen flere PDF-er | **Ctrl+M**. Velg filer (også bilder, som blir en side hver) og sett rekkefølgen. Resultatet vises før det lagres, så du kan se over sidene og justere med «Sorter sider» (knappen «Bruk» tar endringene i bruk); **Ctrl+S** lagrer. Hver fil får et bokmerke med filnavnet. Resultatet åpnes i en ny fane. Fra Utforsker: marker PDF-ene, høyreklikk og velg **Send til → ArkiPDF – slå sammen PDF-er** (i Windows 11 under «Vis flere alternativer») |
 | Endre rekkefølge på sider | Dra miniatyrene i sidepanelet dit du vil ha dem. Ctrl-klikk og Shift-klikk velger flere sider, som dras samlet. **Delete** sletter valgte sider, og **Ctrl+Z** angrer. Endringene gjelder med én gang, men skrives til fila først når du lagrer: fanen får en prikk, og stripa over dokumentet har **Lagre** (Ctrl+S), **Lagre som…** (Ctrl+Shift+S) og **Forkast**. Mål følger sidene sine |
 | Sortere i rutenett | **Ctrl+K** («Sorter sider») viser alle sidene i et rutenett med store miniatyrer, der du også kan rotere (Ctrl+R). **Bruk** tar endringene i bruk og går tilbake til vanlig visning; de lagres som over |
-| Redusere filstørrelsen | Knappen **Reduser**. **Skjerm og e-post** skalerer bildene ned til 150 dpi slik de står på arket; **Utskrift** til 300 dpi. Linjer, tekst og mål er vektorer og røres ikke. Like bilder og fonter (vanlig i sammenslåtte sett) lagres bare én gang, og ubrukte objekter fjernes. Resultatet vises før det lagres, og Ctrl+Z angrer |
-| Eksportere til PNG | **Ctrl+E**. Alle sider, gjeldende side eller et utvalg («1-3, 7»), i 96–600 DPI |
+| Redusere filstørrelsen | Knappen **Reduser**. Dialogen viser først hva som tar plass i fila (bilder, tekst og vektorgrafikk, fonter, metadata), så du ser hva det er å hente. **Minst mulig** skalerer bildene ned til 100 dpi med hardere komprimering og fjerner metadata og programdata som ikke vises (f.eks. XMP som InDesign legger på hvert bilde, og miniatyrer); **Skjerm og e-post** skalerer bildene ned til 150 dpi slik de står på arket; **Utskrift** til 300 dpi. Linjer, tekst og mål er vektorer og røres ikke. Like bilder og fonter (vanlig i sammenslåtte sett) lagres bare én gang, og ubrukte objekter fjernes. Resultatet vises før det lagres, og Ctrl+Z angrer |
+| Hente ut sider som egne PDF-er | **Ctrl+E** (knappen **Eksporter**), eller høyreklikk valgte sider i sidepanelet. Velg alle sider, gjeldende side, sidene som er valgt i sidepanelet eller et utvalg («1-3, 7»). **Én fil per side** lagrer hver side i mappa du velger, som «tegning-side-01.pdf»; **samlet** åpner sidene som et nytt dokument i en egen fane. Ulagrede mål, markeringer og utfylte felt blir med, og ArkiPDF spør før filer overskrives |
+| Eksportere til PNG | Samme dialog (**Ctrl+E**), med **PNG-bilder**: én fil per side i 96–600 DPI |
 | Søke i teksten | **Ctrl+F**. Treffene markeres i dokumentet. Enter/F3 går til neste, Shift+Enter/Shift+F3 til forrige |
 | Skrive ut | **Ctrl+P**. Se [Utskrift](#utskrift) |
 | Markere med sky, pil og tekst | **K**. Se [Markering](#markering) |
@@ -276,7 +277,7 @@ Hadde du installert appen mens den het Blad, installeres ArkiPDF ved siden
 av. Avinstaller Blad under *Innstillinger → Apper*. Innstillinger som
 «Nylig åpnet» blir med over.
 
-Lager du en tagg som `v0.8.0` og pusher den, blir installeren i tillegg
+Lager du en tagg som `v0.9.0` og pusher den, blir installeren i tillegg
 lagt ut som en GitHub-release.
 
 ### Nye versjoner
@@ -321,7 +322,7 @@ at repoet er offentlig; ellers skjer det ingenting. Uten nett merkes den ikke.
 │   ├── compress.ts  reduksjon av filstørrelse (bilder, duplikater)
 │   ├── shrink.ts    dialogen «Reduser filstørrelse»
 │   ├── update.ts    varsel om nye versjoner
-│   ├── exportpng.ts eksport til PNG
+│   ├── export.ts    eksport av sider til PDF og PNG
 │   ├── search.ts    tekstsøk med markering av treff
 │   ├── print.ts     utskrift
 │   ├── edit.ts      skriving av PDF (pdf-lib): sider, sammenslåing, bilder, låsing av skjema

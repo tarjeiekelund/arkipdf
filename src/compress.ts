@@ -21,9 +21,14 @@ export interface CompressOptions {
   quality: number;
   /** Komprimer JPEG-er på nytt selv om de ikke skaleres ned (gir mest for skjerm). */
   reencode: boolean;
+  /** Fjern metadata og programdata som ikke vises (XMP per objekt, InDesign-/Illustrator-data, miniatyrer). */
+  strip?: boolean;
+  /** Bilder mindre enn dette (byte) lar vi være. */
+  minBytes?: number;
 }
 
 export const PRESETS = {
+  smallest: { dpi: 100, quality: 0.6, reencode: true, strip: true, minBytes: 8_000 },
   screen: { dpi: 150, quality: 0.75, reencode: true },
   print: { dpi: 300, quality: 0.85, reencode: false },
 } satisfies Record<string, CompressOptions>;
@@ -51,6 +56,8 @@ export interface CompressStats {
   duplicates: number;
   /** Ubrukte objekter som ble fjernet. */
   unused: number;
+  /** Byte med metadata og programdata som ble fjernet (bare med `strip`). */
+  stripped: number;
 }
 
 const N = (s: string) => PDFName.of(s);
@@ -64,8 +71,9 @@ export async function compressPdf(
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
   if (doc.isEncrypted) throw new Error("Dokumentet er passordbeskyttet/kryptert og kan ikke komprimeres.");
   const ctx = doc.context;
-  const stats: CompressStats = { before: bytes.length, after: 0, images: 0, skipped: 0, duplicates: 0, unused: 0 };
+  const stats: CompressStats = { before: bytes.length, after: 0, images: 0, skipped: 0, duplicates: 0, unused: 0, stripped: 0 };
 
+  if (opts.strip) stats.stripped = stripHidden(doc);
   // Duplikater først, så et bilde som finnes flere ganger bare behandles én gang.
   stats.duplicates = dedupe(ctx);
 
@@ -254,7 +262,7 @@ type Result = "done" | "kept" | "skipped";
 
 async function shrinkImage(ctx: PDFContext, ref: PDFRef, scale: number, opts: CompressOptions, codec: ImageCodec): Promise<Result> {
   const img = ctx.lookup(ref);
-  if (!(img instanceof PDFRawStream) || img.contents.length < MIN_BYTES) return "kept";
+  if (!(img instanceof PDFRawStream) || img.contents.length < (opts.minBytes ?? MIN_BYTES)) return "kept";
   const d = img.dict;
   const w = num(d, "Width");
   const h = num(d, "Height");
@@ -465,6 +473,107 @@ async function shrinkMask(ctx: PDFContext, img: PDFDict, mask: PDFRawStream, nw:
   } catch {
     // Beholder den opprinnelige masken.
   }
+}
+
+// ---------- Metadata og programdata ----------
+
+/** Nøkler på sidene med data som ikke vises: programmenes egne data og ferdigtegnede miniatyrer. */
+const HIDDEN_PAGE_KEYS = ["PieceInfo", "Thumb"];
+
+/**
+ * Fjerner det som ikke vises: XMP-metadata på enkeltobjekter (InDesign legger
+ * det på hvert bilde og hver grafikk, ukomprimert), programdata fra InDesign,
+ * Illustrator og AutoCAD (/PieceInfo) og miniatyrer. Dokumentets egne
+ * metadata (tittel, forfatter) beholdes. Det som ikke lenger brukes, ryddes
+ * bort etterpå. Gir omtrent antall byte som ikke lenger blir pekt på.
+ */
+export function stripHidden(doc: PDFDocument): number {
+  const ctx = doc.context;
+  const catalog = doc.catalog;
+  const before = streamBytes(ctx);
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    const d = obj instanceof PDFRawStream ? obj.dict : obj instanceof PDFDict ? obj : null;
+    if (!d || d === catalog) continue;
+    d.delete(N("Metadata"));
+    if (d.get(N("Type")) === N("Page")) for (const k of HIDDEN_PAGE_KEYS) d.delete(N(k));
+  }
+  catalog.delete(N("PieceInfo"));
+  collectGarbage(ctx);
+  return before - streamBytes(ctx);
+}
+
+function streamBytes(ctx: PDFContext): number {
+  let n = 0;
+  for (const [, obj] of ctx.enumerateIndirectObjects()) if (obj instanceof PDFRawStream) n += obj.contents.length;
+  return n;
+}
+
+// ---------- Hva tar plass? ----------
+
+export interface SizeBreakdown {
+  total: number;
+  images: number;
+  /** Sideinnhold: tekst og vektorgrafikk (også gjenbrukt grafikk, «Form XObjects»). */
+  content: number;
+  fonts: number;
+  /** Det `stripHidden` fjerner. */
+  hidden: number;
+  /** Resten: ordbøker, kryssreferanser, fargeprofiler osv. */
+  other: number;
+}
+
+/** Grov fordeling av filstørrelsen, så man ser hva det er å hente. */
+export async function analyzeSize(bytes: Uint8Array): Promise<SizeBreakdown> {
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  const ctx = doc.context;
+  const out: SizeBreakdown = { total: bytes.length, images: 0, content: 0, fonts: 0, hidden: 0, other: 0 };
+
+  // Det som bare kan nås via skjulte data (metadata, programdata, miniatyrer).
+  const hidden = new Set<PDFRef>();
+  const mark = (start: PDFObject | undefined) => {
+    const queue = start ? [start] : [];
+    while (queue.length) {
+      const o = queue.pop()!;
+      if (o instanceof PDFRef) {
+        if (hidden.has(o)) continue;
+        hidden.add(o);
+        const v = ctx.lookup(o);
+        if (v) queue.push(v);
+      } else if (o instanceof PDFRawStream) queue.push(o.dict);
+      else if (o instanceof PDFDict) for (const [, v] of o.entries()) queue.push(v);
+      else if (o instanceof PDFArray) queue.push(...o.asArray());
+    }
+  };
+  const fontFiles = new Set<PDFRef>();
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    const d = obj instanceof PDFRawStream ? obj.dict : obj instanceof PDFDict ? obj : null;
+    if (!d) continue;
+    if (d !== doc.catalog) mark(d.get(N("Metadata")));
+    if (d.get(N("Type")) === N("Page")) for (const k of HIDDEN_PAGE_KEYS) mark(d.get(N(k)));
+    if (d.get(N("Type")) === N("FontDescriptor"))
+      for (const k of ["FontFile", "FontFile2", "FontFile3"]) {
+        const r = d.get(N(k));
+        if (r instanceof PDFRef) fontFiles.add(r);
+      }
+  }
+  mark(doc.catalog.get(N("PieceInfo")));
+  const contents = new Set<PDFRef>();
+  for (const page of doc.getPages()) {
+    const c = page.node.get(N("Contents"));
+    for (const r of c instanceof PDFArray ? c.asArray() : [c]) if (r instanceof PDFRef) contents.add(r);
+  }
+
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream)) continue;
+    const n = obj.contents.length;
+    const sub = obj.dict.get(N("Subtype"));
+    if (hidden.has(ref)) out.hidden += n;
+    else if (sub === N("Image")) out.images += n;
+    else if (fontFiles.has(ref)) out.fonts += n;
+    else if (contents.has(ref) || sub === N("Form")) out.content += n;
+  }
+  out.other = Math.max(0, out.total - out.images - out.content - out.fonts - out.hidden);
+  return out;
 }
 
 // ---------- Tapsfritt: duplikater, ubrukte objekter, ukomprimerte strømmer ----------

@@ -1,5 +1,5 @@
 // Endringer som skrives til fil: ny siderekkefølge og sammenslåing.
-import { PDFDocument, PDFHexString, PDFName, degrees, type PDFRef } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFObjectCopier, PDFPage, PDFPageLeaf, PDFRef, degrees } from "pdf-lib";
 
 export interface PageItem {
   /** Opprinnelig sideindeks (0-basert). */
@@ -56,10 +56,73 @@ export async function mergePdfs(
 /** Lager en ny PDF med bare de valgte sidene (0-baserte indekser). */
 export async function extractPages(bytes: Uint8Array, pages: number[], name = "Dokumentet"): Promise<Uint8Array> {
   const src = await load(bytes, name);
+  return copyToNew(src, pages);
+}
+
+/**
+ * Én PDF per side (0-baserte indekser), i samme rekkefølge. Kildefila leses
+ * bare én gang, så det går raskt også for store tegningssett.
+ */
+export async function* splitPages(bytes: Uint8Array, pages: number[], name = "Dokumentet"): AsyncGenerator<{ index: number; bytes: Uint8Array }> {
+  const src = await load(bytes, name);
+  const count = src.getPageCount();
+  for (const index of pages) if (index < 0 || index >= count) throw new Error(`Side ${index + 1} finnes ikke.`);
+  for (const index of pages) yield { index, bytes: await copyToNew(src, [index]) };
+}
+
+async function copyToNew(src: PDFDocument, pages: number[]): Promise<Uint8Array> {
   const out = await PDFDocument.create();
-  const copied = await out.copyPages(src, pages);
-  for (const p of copied) out.addPage(p);
+  const all = src.getPages();
+  // Kopierer via sidenes referanser, så en lenke mellom to sider som begge blir
+  // med, peker til sidens kopi (pdf-libs copyPages ville laget et ekstra duplikat).
+  const copier = PDFObjectCopier.for(src.context, out.context);
+  const refs = withoutOutsideLinks(src, pages, () => pages.map((i) => copier.copy(all[i].ref)));
+  for (const ref of refs) out.addPage(PDFPage.of(out.context.lookup(ref) as PDFPageLeaf, ref, out));
   return out.save();
+}
+
+/**
+ * pdf-lib kopierer alt en side peker til. En lenke til en annen side (f.eks.
+ * fra en tegningsliste) ville da dra med hele den siden, så hver uttrukne side
+ * ble like stor som dokumentet. Lenker til sider som ikke blir med, fjernes
+ * mens kopien lages; kildedokumentet er urørt etterpå.
+ */
+function withoutOutsideLinks<T>(src: PDFDocument, pages: number[], copy: () => T): T {
+  const all = src.getPages();
+  const kept = new Set(pages.map((i) => all[i].ref.toString()));
+  const pageRefs = new Set(all.map((p) => p.ref.toString()));
+  const restore: Array<() => void> = [];
+  const pointsOutside = (v: unknown): boolean => {
+    const obj = v instanceof PDFRef ? src.context.lookup(v) : v;
+    if (obj instanceof PDFArray) {
+      const first = obj.get(0);
+      return first instanceof PDFRef && pageRefs.has(first.toString()) && !kept.has(first.toString());
+    }
+    // Navngitte mål ligger i katalogen, som ikke kopieres, så de drar ingenting med seg.
+    if (obj instanceof PDFDict) return pointsOutside(obj.get(PDFName.of("D")));
+    return false;
+  };
+  for (const i of new Set(pages)) {
+    const node = all[i].node;
+    const annots = node.Annots();
+    if (!annots) continue;
+    const keep = annots.asArray().filter((a) => {
+      const dict = src.context.lookup(a);
+      if (!(dict instanceof PDFDict)) return true;
+      const action = src.context.lookup(dict.get(PDFName.of("A")));
+      const goTo = action instanceof PDFDict ? action.get(PDFName.of("D")) : undefined;
+      return !pointsOutside(dict.get(PDFName.of("Dest"))) && !pointsOutside(goTo);
+    });
+    if (keep.length === annots.size()) continue;
+    const original = node.get(PDFName.of("Annots"));
+    node.set(PDFName.of("Annots"), src.context.obj(keep));
+    restore.push(() => node.set(PDFName.of("Annots"), original!));
+  }
+  try {
+    return copy();
+  } finally {
+    for (const r of restore) r();
+  }
 }
 
 /** Legger inn en flat liste med bokmerker som peker til hele sider. */

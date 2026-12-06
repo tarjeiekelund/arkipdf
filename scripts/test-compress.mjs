@@ -114,4 +114,42 @@ const print = await compressPdf(original, { dpi: 300, quality: 0.85, reencode: f
 assert.equal(print.stats.images, 2);
 assert.ok(print.stats.unused >= 1);
 
+// «Minst mulig»: XMP på enkeltobjekter, programdata og miniatyrer fjernes;
+// dokumentets egne metadata og alt som vises, beholdes.
+{
+  const { analyzeSize, stripHidden, PRESETS } = await import("../src/compress.ts");
+  const doc = await PDFDocument.load(original);
+  const ctx = doc.context;
+  const xmp = (n) => ctx.register(ctx.stream(new Uint8Array(n).fill(32), { Type: "Metadata", Subtype: "XML" }));
+  const page = doc.getPage(0);
+  const photo = ctx.lookup(page.node.Resources().lookup(PDFName.of("XObject")).get(PDFName.of("Photo")));
+  photo.dict.set(PDFName.of("Metadata"), xmp(30000));
+  const thumb = ctx.register(ctx.flateStream(new Uint8Array(4000).map(() => Math.floor(rnd() * 256)), { Width: 20, Height: 20, BitsPerComponent: 8, ColorSpace: "DeviceRGB" }));
+  page.node.set(PDFName.of("Thumb"), thumb);
+  page.node.set(PDFName.of("PieceInfo"), ctx.obj({ InDesign: { Private: xmp(20000) } }));
+  doc.catalog.set(PDFName.of("Metadata"), xmp(2000));
+  const withHidden = await doc.save();
+
+  const size = await analyzeSize(withHidden);
+  assert.ok(size.hidden >= 50000 && size.hidden < 60000, `skjult: ${size.hidden}`);
+  assert.ok(size.images > 100000, `bilder: ${size.images}`);
+  assert.equal(size.total, withHidden.length);
+
+  const stripped = await PDFDocument.load(withHidden);
+  assert.ok(stripHidden(stripped) >= 50000);
+  const p = stripped.getPage(0).node;
+  assert.equal(p.get(PDFName.of("Thumb")), undefined);
+  assert.equal(p.get(PDFName.of("PieceInfo")), undefined);
+  assert.ok(stripped.catalog.get(PDFName.of("Metadata")), "dokumentets metadata beholdes");
+  const xobjects = p.Resources().lookup(PDFName.of("XObject"));
+  assert.ok(xobjects.get(PDFName.of("Photo")), "bildet er der fortsatt");
+  assert.equal(stripped.context.lookup(xobjects.get(PDFName.of("Photo"))).dict.get(PDFName.of("Metadata")), undefined);
+
+  const r = await compressPdf(withHidden, PRESETS.smallest, fakeCodec);
+  assert.ok(r.stats.stripped >= 50000);
+  const s = await compressPdf(withHidden, PRESETS.screen, fakeCodec);
+  assert.equal(s.stats.stripped, 0);
+  assert.ok(r.bytes.length < s.bytes.length, `${r.bytes.length} < ${s.bytes.length}`);
+}
+
 console.log("compress: OK");
