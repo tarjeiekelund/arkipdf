@@ -43,6 +43,12 @@ fn write_file(request: Request<'_>) -> Result<(), String> {
     })
 }
 
+/// Hvilke av stiene som finnes fra før (for å spørre før filer overskrives).
+#[tauri::command]
+fn existing_files(paths: Vec<String>) -> Vec<String> {
+    paths.into_iter().filter(|p| Path::new(p).exists()).collect()
+}
+
 /// Leser en fontfil fra Windows' fontmapper (for redigering av tekst med samme
 /// font som i PDF-en). Bare filnavn godtas, ikke stier.
 #[tauri::command]
@@ -172,7 +178,7 @@ pub fn run() {
                 *window.state::<Windows>().focused.lock().unwrap() = window.label().to_string();
             }
         })
-        .invoke_handler(tauri::generate_handler![read_file, write_file, startup_files, open_window, read_font, convert_office])
+        .invoke_handler(tauri::generate_handler![read_file, write_file, existing_files, startup_files, open_window, read_font, convert_office])
         .run(tauri::generate_context!())
         .expect("ArkiPDF kunne ikke starte");
 }

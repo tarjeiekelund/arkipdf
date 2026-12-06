@@ -44,6 +44,58 @@ const e = await extractPages(a, [2, 0]);
 assert.deepEqual((await texts(e)).map((x) => x.text), ["A3", "A1"]);
 console.log("OK");
 
+// «Én PDF per side»: hver fil har bare sin side, med rotasjonen fra kilden.
+{
+  const { splitPages } = await import("../src/edit.ts");
+  const parts = [];
+  for await (const p of splitPages(r, [1, 2])) parts.push(p);
+  assert.deepEqual(parts.map((p) => p.index), [1, 2]);
+  assert.deepEqual(await texts(parts[0].bytes), [{ text: "A1", rotate: 90 }]);
+  assert.deepEqual(await texts(parts[1].bytes), [{ text: "A3", rotate: 270 }]);
+  await assert.rejects(async () => {
+    for await (const _ of splitPages(a, [9]));
+  }, /Side 10 finnes ikke/);
+}
+
+// Lenker: en side med lenker til alle de andre (som en tegningsliste) skal ikke
+// dra med seg de andre sidene, og lenker mellom sider som blir med, skal virke.
+{
+  const { splitPages, extractPages } = await import("../src/edit.ts");
+  const { PDFName } = await import("pdf-lib");
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const pages = [];
+  for (let i = 0; i < 10; i++) {
+    const p = doc.addPage([300, 400]);
+    p.drawText(`L${i}`, { x: 50, y: 200, size: 40, font });
+    for (let k = 0; k < 200; k++) p.drawText(`fyll ${k}`, { x: 10, y: k * 2, size: 4, font });
+    pages.push(p);
+  }
+  const link = (to, viaAction) =>
+    doc.context.register(
+      doc.context.obj(
+        viaAction
+          ? { Type: "Annot", Subtype: "Link", Rect: [0, 0, 10, 10], A: { S: "GoTo", D: [to.ref, "Fit"] } }
+          : { Type: "Annot", Subtype: "Link", Rect: [0, 0, 10, 10], Dest: [to.ref, "Fit"] },
+      ),
+    );
+  pages[0].node.set(PDFName.of("Annots"), doc.context.obj(pages.map((p, i) => link(p, i % 2 === 1))));
+  const full = await doc.save();
+
+  let first;
+  for await (const p of splitPages(full, [0])) first = p.bytes;
+  assert.ok(first.length < full.length / 4, `side 1 alene ble ${first.length} byte av ${full.length}`);
+  assert.equal((await (await (await getDocument({ data: first.slice() }).promise).getPage(1)).getAnnotations()).length, 1);
+
+  const both = await extractPages(full, [0, 5]);
+  const bd = await getDocument({ data: both.slice() }).promise;
+  assert.equal(bd.numPages, 2);
+  const targets = [];
+  for (const an of await (await bd.getPage(1)).getAnnotations()) targets.push(await bd.getPageIndex(an.dest[0]));
+  assert.deepEqual(targets.sort(), [0, 1]);
+}
+console.log("uttrekk: OK");
+
 // «Lås skjema»: feltene blir vanlig innhold, med verdiene som tekst på siden.
 {
   const { flattenForm } = await import("../src/edit.ts");

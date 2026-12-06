@@ -3,7 +3,7 @@ import "./styles.css";
 import { flattenForm, IMAGE_FILE, imagesToPdf, isSigned, rearrangePages, type PageItem } from "./edit";
 import { fontFiles } from "./fonts";
 import { normalizeImage } from "./images";
-import { openExportDialog } from "./exportpng";
+import { openExportDialog, type ExportFormat } from "./export";
 import { browserCodec } from "./compress";
 import { copyMarkupDoc, Markup, reorderMarkupDoc, type MarkupDoc } from "./markup";
 import { flattenSignatures } from "./markup-pdf";
@@ -334,7 +334,7 @@ const toolbar = h(
   button("Slå sammen", "merge", () => startMerge(), { title: "Slå sammen PDF-er og bilder (Ctrl+M)", className: "keep-label" }),
   h("span", { class: "sep" }),
   docBtn(button("Sorter sider", "organize", () => startOrganize(), { title: "Endre rekkefølge, roter eller slett sider (Ctrl+K)" })),
-  docBtn(button("Til PNG", "image", () => startExport(), { title: "Eksporter sider som PNG-bilder (Ctrl+E)" })),
+  docBtn(button("Eksporter", "image", () => void startExport(), { title: "Lagre sider som egne PDF-er, som et nytt dokument eller som PNG-bilder (Ctrl+E)" })),
   docBtn(button("Skriv ut", "print", () => void startPrint(), { title: "Skriv ut (Ctrl+P)" })),
   docBtn(button("Reduser", "shrink", () => void startShrink(), { title: "Reduser filstørrelse: skaler ned bilder og fjern duplikater" })),
   measureBtn,
@@ -375,7 +375,7 @@ function emptyState(): HTMLElement {
     ["Ctrl+P", "Skriv ut"],
     ["Ctrl+M", "Slå sammen PDF-er"],
     ["Ctrl+K", "Sorter sider"],
-    ["Ctrl+E", "Eksporter til PNG"],
+    ["Ctrl+E", "Eksporter sider (PDF eller PNG)"],
   ];
   return h(
     "div",
@@ -583,7 +583,7 @@ function buildSidebar(): void {
   for (let i = 0; i < doc.numPages; i++) {
     const item = h(
       "button",
-      { class: "thumb-item", "data-index": String(i), type: "button", title: `Side ${i + 1} · dra for å flytte, Ctrl/Shift-klikk for å velge flere, Delete sletter` },
+      { class: "thumb-item", "data-index": String(i), type: "button", title: `Side ${i + 1} · dra for å flytte, Ctrl/Shift-klikk for å velge flere, høyreklikk for å lagre som egen PDF, Delete sletter` },
       h("span", { class: "thumb-img" }, h("img", { alt: "", draggable: "false" })),
       h("span", { class: "thumb-num" }, String(i + 1)),
     );
@@ -607,6 +607,16 @@ function buildSidebar(): void {
       paintThumbSelection();
     });
     item.addEventListener("pointerdown", (e) => startThumbDrag(e, i));
+    item.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      // Høyreklikk utenfor utvalget velger bare den siden, som i Utforsker.
+      if (!thumbSel.has(i)) {
+        thumbSel = new Set([i]);
+        thumbAnchor = i;
+        paintThumbSelection();
+      }
+      openThumbMenu(e.clientX, e.clientY);
+    });
     thumbEls.push(item);
     thumbObserver.observe(item);
     frag.append(item);
@@ -1515,9 +1525,50 @@ async function withPending(tab: OpenDoc): Promise<{ doc: PDFDocumentProxy; bytes
   }
 }
 
-function startExport(): void {
-  if (!current || organizer) return;
-  openExportDialog(current.doc, current.path, viewer.current);
+/** «Eksporter»: fra verktøylinja, eller fra høyreklikk på valgte sider i sidepanelet. */
+async function startExport(fromSidebar?: ExportFormat): Promise<void> {
+  const tab = current;
+  if (!tab || organizer) return;
+  // Eksporten tar med det som ikke er lagret ennå: utfylte felt, mål og markeringer.
+  const { doc, bytes, temporary } = await withPending(tab);
+  if (current !== tab) return;
+  openExportDialog({
+    doc,
+    bytes,
+    filePath: tab.path,
+    currentPage: viewer.current,
+    selected: [...thumbSel],
+    useSelection: !!fromSidebar,
+    format: fromSidebar,
+    openPdf: showMerged,
+    onDone: () => {
+      if (temporary) void doc.loadingTask.destroy();
+    },
+  });
+}
+
+/** Høyreklikk på sider i sidepanelet. */
+function openThumbMenu(x: number, y: number): void {
+  if (!current || organizer || !thumbSel.size) return;
+  const n = thumbSel.size;
+  const item = (label: string, action: () => void) => {
+    const b = h("button", { type: "button", class: "popover-item" }, label);
+    b.addEventListener("click", () => {
+      close();
+      action();
+    });
+    return b;
+  };
+  const menu = h(
+    "div",
+    { class: "popover", role: "menu" },
+    item(n === 1 ? "Lagre siden som egen PDF…" : `Lagre ${n} sider som egne PDF-er…`, () => void startExport("pdf-split")),
+    item(n === 1 ? "Åpne siden som nytt dokument…" : `Åpne ${n} sider som nytt dokument…`, () => void startExport("pdf-one")),
+    item(n === 1 ? "Slett siden" : `Slett ${n} sider`, () => deleteSelectedPages()),
+  );
+  const close = showPopover(menu);
+  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4))}px`;
 }
 
 // ---------- Tastatur ----------
@@ -1581,7 +1632,7 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "F3") search.step(e.shiftKey ? -1 : 1);
   else if (e.key === "Escape" && search.isOpen) search.close();
   else if (ctrl && k === "k") startOrganize();
-  else if (ctrl && k === "e") startExport();
+  else if (ctrl && k === "e") void startExport();
   else if (ctrl && k === "b") toggleSidebar();
   else if (ctrl && k === "g") pageInput.focus();
   else if (ctrl && (k === "+" || k === "=" || e.code === "NumpadAdd")) viewer.zoomIn();
