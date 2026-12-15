@@ -183,21 +183,38 @@ et navn eller en linje i et tittelfelt.
 
 ### Sladding
 
-Trykk **Sladd**, og merk det som skal bort: dra opp områder, eller skriv en
-tekst (f.eks. et beløp) i søkefeltet og trykk **Merk treff** for å merke alle
-steder den står. Se over merkingene (klikk en og trykk Delete for å fjerne den),
+Trykk **Sladd**, og merk det som skal bort: merk tekst som vanlig (den
+merkes linje for linje, og dobbeltklikk merker ett ord), dra opp områder fra
+et sted uten tekst, eller skriv en tekst (f.eks. et beløp) i søkefeltet og trykk
+**Merk treff** for å merke alle steder den står. Se over merkingene (klikk en og trykk Delete for å fjerne den),
 og trykk **Sladd**.
 
 - Alt under områdene fjernes fra selve fila, ikke bare dekket over: tekst tegn
-  for tegn (også usynlig tekst, f.eks. fra OCR), pikslene i bilder, figurer som
-  ligger helt inne i et område, og kommentarer og skjemafelt som berører det.
-  Områdene dekkes med svart.
+  for tegn (også usynlig tekst, f.eks. fra OCR), pikslene i bilder, og
+  kommentarer og skjemafelt som berører det. Områdene dekkes med svart.
+- Figurer (streker og flater) som ligger helt inne i et område, fjernes. Ligger
+  de delvis i området, skjæres delen inne i området bort, og resten står som
+  før. Det gjelder også tekst som er tegnet som streker (vanlig i CAD-eksport).
+- **Skjult informasjon:** før sladdingen låses, kan du velge å fjerne
+  dokumentinfo og metadata (tittel, forfatter, programmet som laget fila),
+  vedlegg, skript og automatiske handlinger, og bokmerker. Dialogen viser hva
+  dokumentet faktisk har. Bokmerker er ikke valgt fra start, men fjern dem hvis
+  titlene kan avsløre det du sladder. Valgene huskes til neste gang.
 - Skjulte kopier fjernes også: miniatyrbilder av sidene, Illustrator-data og
   alt i fila som ikke lenger brukes.
 - Ctrl+Z angrer til du lagrer. Bruk **Lagre som…**, så beholder du originalen.
-- Figurer som bare delvis ligger i et område, blir stående under den svarte
-  boksen. Tekst som er tegnet som streker (vanlig i CAD-eksport), er figurer:
-  merk hele teksten, så fjernes den. Bokmerker og filnavn endres ikke.
+- **Sladding i to trinn (til vurdering):** trykk **Til vurdering…** i stedet
+  for **Sladd**. Merkingene lagres da i en kopi av fila som forslag til
+  sladding, uten at noe fjernes, slik «Merk for sladding» i Acrobat. Mottakeren
+  (f.eks. et innkjøpskontor) ser områdene med rød ramme, og kan endre dem og
+  låse sladdingen i Acrobat Pro med «Bruk» (Apply) i sladdeverktøyet, eller i
+  ArkiPDF med **Sladd**. **Innholdet under står i fila til sladdingen er
+  låst**, så send fila bare til dem som skal vurdere den.
+- Åpner du en fil med forslag til sladding (fra ArkiPDF eller Acrobat), sier
+  ArkiPDF fra, og områdene ligger klare i **Sladd**. Endrer du dem, lagrer
+  **Til vurdering…** endringene; **Sladd** låser sladdingen.
+- Filnavnet endres ikke: gi den sladdede fila et nytt navn med **Lagre som…**
+  hvis navnet avslører noe.
 
 ### Signatur
 

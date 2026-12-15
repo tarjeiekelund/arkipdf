@@ -1,8 +1,13 @@
 // «Sladd»: merk områder (dra, eller søk etter tekst), se over, og sladd.
 // Selve fjerningen gjøres i redact-pdf.ts når man trykker «Sladd».
+//
+// Merkingene kan også lagres i fila uten å sladde («Til vurdering…»), som
+// sladdemerker som Acrobat Pro kan låse. Sladdemerker i fila (også fra Acrobat)
+// leses inn som merkinger når dokumentet åpnes.
 import type { Pt } from "./measure-math";
 import type { PDFDocumentProxy } from "./pdf";
-import type { Rect, RedactArea } from "./redact-pdf";
+import { readRedactMarks, type Rect, type RedactArea } from "./redact-pdf";
+import { selectionQuads } from "./textselect";
 import { button, h, toast } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
 
@@ -28,13 +33,24 @@ export class Redactor {
   private selected: number | null = null;
   private layers = new Map<number, Layer>();
   private drawing: { page: number; a: Pt; b: Pt; x: number; y: number } | null = null;
+  /** Musa er trykket ned på tekst (tekst merkes). */
+  private textPress = false;
   private toolBefore: "select" | "hand" = "select";
+  /** Merkingene slik de står i fila som sladdemerker (for å se om de er endret). */
+  private fileMarks = new WeakMap<PDFDocumentProxy, string>();
   private applyBtn: HTMLButtonElement;
+  private reviewBtn: HTMLButtonElement;
+  private status: HTMLSpanElement;
+  private hint: HTMLSpanElement;
   private search: HTMLInputElement;
 
   onChange: () => void = () => {};
   /** Sladder områdene (hovedprogrammet skriver endringen inn i dokumentet). */
   onApply: (areas: RedactArea[]) => Promise<boolean> = async () => false;
+  /** Lagrer områdene som sladdemerker uten å sladde (sladding i to trinn). */
+  onMarkForReview: (areas: RedactArea[]) => Promise<boolean> = async () => false;
+  /** Dokumentet som ble åpnet, har sladdemerker (forslag til sladding). */
+  onMarksInFile: (doc: PDFDocumentProxy, count: number) => void = () => {};
 
   constructor(private readonly viewer: Viewer) {
     this.search = h("input", { type: "search", class: "redact-search", placeholder: "Søk etter tekst å sladde, f.eks. et beløp", "aria-label": "Søk etter tekst å sladde" });
@@ -44,6 +60,11 @@ export class Redactor {
       if (e.key === "Escape") this.search.blur();
     });
     this.applyBtn = button("Sladd", "redact", () => void this.apply(), { primary: true, className: "danger", title: "Fjern innholdet under de merkede områdene for godt" });
+    this.reviewBtn = button("Til vurdering…", null, () => void this.markForReview(), {
+      title: "Lagre merkingene i fila uten å sladde, så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro)",
+    });
+    this.status = h("span", { class: "measure-hint redact-status" });
+    this.hint = h("span", { class: "measure-hint muted" }, "Merk teksten, eller dra over et område · klikk en merking og trykk Delete for å fjerne den");
     this.bar = h(
       "div",
       { class: "subbar redact-bar", hidden: true },
@@ -51,8 +72,10 @@ export class Redactor {
       this.search,
       button("Merk treff", null, () => void this.markMatches(), { title: "Merk alle steder teksten står, i hele dokumentet" }),
       h("span", { class: "sep" }),
-      h("span", { class: "measure-hint muted" }, "Dra over det som skal sladdes · klikk en merking og trykk Delete for å fjerne den"),
+      this.hint,
       button("Fjern merkingene", null, () => this.clear(), { className: "ghost" }),
+      this.status,
+      this.reviewBtn,
       this.applyBtn,
       button("", "close", () => this.close(), { title: "Avslutt sladding (Esc)", className: "ghost" }),
     );
@@ -81,11 +104,37 @@ export class Redactor {
     return this.marksByDoc.get(doc)?.length ?? 0;
   }
 
-  setDocument(doc: PDFDocumentProxy | null): void {
+  /**
+   * Nytt dokument. Første gang et dokument vises, leses sladdemerkene i fila
+   * (`bytes`) inn som merkinger.
+   */
+  setDocument(doc: PDFDocumentProxy | null, bytes: Uint8Array | null = null): void {
     this.drawing = null;
     this.selected = null;
     this.doc = doc;
     this.layers.clear();
+    const fresh = !!doc && !!bytes && !this.marksByDoc.has(doc);
+    this.refreshBar();
+    if (!doc || !bytes || !fresh) return;
+    readRedactMarks(bytes)
+      .then((areas) => {
+        // Har man rukket å merke selv, blir merkingene stående.
+        if (!areas.length || this.marksByDoc.get(doc)?.length) return;
+        this.seed(doc, areas);
+        this.onMarksInFile(doc, areas.length);
+      })
+      .catch(() => {
+        /* Uleselig eller kryptert: ingen merker. */
+      });
+  }
+
+  /** Merkingene til et dokument der områdene står som sladdemerker i fila. */
+  seed(doc: PDFDocumentProxy, areas: RedactArea[]): void {
+    this.marksByDoc.set(doc, areas.map((a) => ({ page: a.page, rect: [...a.rect] as Rect, id: this.nextId++ })));
+    this.fileMarks.set(doc, signature(areas));
+    if (this.doc !== doc) return;
+    this.selected = null;
+    this.redrawAll();
     this.refreshBar();
   }
 
@@ -137,6 +186,19 @@ export class Redactor {
     const n = this.marks.length;
     this.applyBtn.disabled = !n;
     this.applyBtn.querySelector("span")!.textContent = n ? `Sladd (${n})` : "Sladd";
+    const inFile = this.doc ? this.fileMarks.get(this.doc) : undefined;
+    const changed = inFile !== undefined && inFile !== signature(this.marks);
+    // Til vurdering: når det er noe å lagre, eller merkene i fila skal endres.
+    this.reviewBtn.disabled = !n && !changed;
+    this.status.textContent = inFile === undefined ? "" : changed ? "Endret siden merkene i fila" : "Forslag fra fila – ikke sladdet ennå";
+    // Linja har ikke plass til begge: forslag fra fila er viktigere enn hjelpeteksten.
+    this.status.hidden = inFile === undefined;
+    this.hint.hidden = inFile !== undefined;
+    this.status.title = inFile === undefined ? "" : "Fila har sladdemerker som ikke er låst. «Sladd» låser sladdingen; «Til vurdering…» lagrer endringer i merkingene.";
+  }
+
+  private async markForReview(): Promise<void> {
+    await this.onMarkForReview(this.marks.map((m) => ({ page: m.page, rect: m.rect })));
   }
 
   private clear(): void {
@@ -210,17 +272,25 @@ export class Redactor {
     el.addEventListener("pointerdown", (e) => {
       if (!this.active || e.button !== 0 || this.viewer.panKeyHeld || this.viewer.tool === "hand") return;
       if (!(e.target as HTMLElement).closest(".page")) return;
-      e.preventDefault();
-      el.focus({ preventScroll: true });
       const hit = this.hitPage(e);
       if (!hit) return;
       const mark = [...this.marks].reverse().find((m) => m.page === hit.page && hit.p[0] >= m.rect[0] && hit.p[0] <= m.rect[2] && hit.p[1] >= m.rect[1] && hit.p[1] <= m.rect[3]);
+      // På tekst: la nettleseren merke teksten; den merkes for sladding når musa slippes.
+      const onText = !mark && !!(e.target as HTMLElement).closest(".textLayer span");
+      if (!onText) e.preventDefault();
+      el.focus({ preventScroll: true });
       if (mark) {
         this.selected = mark.id;
         this.redrawAll();
         return;
       }
       this.selected = null;
+      if (onText) {
+        this.redrawAll();
+        this.textPress = true;
+        return;
+      }
+      window.getSelection()?.removeAllRanges();
       this.drawing = { page: hit.page, a: hit.p, b: hit.p, x: e.clientX, y: e.clientY };
       el.setPointerCapture(e.pointerId);
     });
@@ -234,11 +304,42 @@ export class Redactor {
     el.addEventListener("pointerup", (e) => {
       const d = this.drawing;
       this.drawing = null;
+      if (this.active && this.textPress) {
+        this.textPress = false;
+        // Utvalget er ferdig når musa slippes (også ved dobbeltklikk på et ord).
+        setTimeout(() => this.markSelection());
+      }
       if (!this.active || !d) return;
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) {
         this.add(d.page, [Math.min(d.a[0], d.b[0]), Math.min(d.a[1], d.b[1]), Math.max(d.a[0], d.b[0]), Math.max(d.a[1], d.b[1])]);
       } else this.redraw(d.page);
     });
+  }
+
+  /** Merker teksten som er merket i dokumentet for sladding, én merking per linje. */
+  private markSelection(): void {
+    if (!this.active) return;
+    const found = selectionQuads(this.viewer.el, (page) => this.layers.get(page) ?? null);
+    if (!found.length) return;
+    window.getSelection()?.removeAllRanges();
+    const added: Mark[] = [];
+    for (const { page, points } of found) {
+      for (let i = 0; i + 3 < points.length; i += 4) {
+        const q = points.slice(i, i + 4);
+        const xs = q.map((p) => p[0]);
+        const ys = q.map((p) => p[1]);
+        const r: Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        // Litt luft over og under linja, så aksenter og descendere dekkes av den svarte boksen.
+        // Tegnene fjernes etter midtpunktet sitt, så nabotegnene på linja blir ikke tatt med.
+        const vertical = Math.abs(q[1][0] - q[0][0]) < Math.abs(q[1][1] - q[0][1]);
+        const pad = 0.12 * (vertical ? r[2] - r[0] : r[3] - r[1]);
+        const rect: Rect = vertical ? [r[0] - pad, r[1], r[2] + pad, r[3]] : [r[0], r[1] - pad, r[2], r[3] + pad];
+        added.push({ id: this.nextId++, page, rect });
+      }
+    }
+    this.marks = [...this.marks, ...added];
+    this.redrawAll();
+    this.refreshBar();
   }
 
   private hitPage(e: MouseEvent, onPage?: number): { page: number; p: Pt } | null {
@@ -301,4 +402,12 @@ export class Redactor {
     if (d) nodes.push(poly([Math.min(d.a[0], d.b[0]), Math.min(d.a[1], d.b[1]), Math.max(d.a[0], d.b[0]), Math.max(d.a[1], d.b[1])], "redact-mark drawing"));
     layer.svg.replaceChildren(...nodes);
   }
+}
+
+/** Sammenligner merkinger uavhengig av rekkefølge (avrundet, så små tallforskjeller ikke teller). */
+function signature(areas: RedactArea[]): string {
+  return areas
+    .map((a) => `${a.page}:${a.rect.map((v) => v.toFixed(1)).join(",")}`)
+    .sort()
+    .join("|");
 }

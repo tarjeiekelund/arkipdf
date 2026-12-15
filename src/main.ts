@@ -37,7 +37,7 @@ import { openPrintDialog } from "./print";
 import { openShrinkDialog } from "./shrink";
 import { checkForUpdates } from "./update";
 import { Redactor } from "./redact";
-import { redactPdf, type RedactArea } from "./redact-pdf";
+import { redactPdf, writeRedactMarks, type HiddenInfoOptions, type RedactArea } from "./redact-pdf";
 import { Search } from "./search";
 import { TextEditor } from "./textedit";
 import { loadForRuns, replaceLine, textRuns, type TextLine } from "./textedit-pdf";
@@ -142,6 +142,11 @@ markup.onChange = () => refresh();
 textEdit.onChange = () => refresh();
 redactor.onChange = () => refresh();
 redactor.onApply = (areas) => applyRedaction(areas);
+redactor.onMarkForReview = (areas) => markRedactionForReview(areas);
+redactor.onMarksInFile = (doc, n) => {
+  if (current?.doc !== doc) return;
+  toast(`Dokumentet har ${n} ${n === 1 ? "område" : "områder"} merket for sladding, men ikke sladdet ennå. Åpne «Sladd» for å se over og låse sladdingen.`);
+};
 const redactBtn = docBtn(button("Sladd", "redact", () => toggleRedact(), { title: "Sladd: fjern tekst, bilder og annet for godt", className: "keep-label" }));
 textEdit.onEdit = (line, text) => applyTextEdit(line, text);
 // Tekstkommandoene leses med pdf-lib fra fanens bytes (én gang per versjon av dokumentet).
@@ -200,15 +205,12 @@ function closeModes(keep?: { close(): void }): void {
 async function applyRedaction(areas: RedactArea[]): Promise<boolean> {
   const tab = current;
   if (!tab) return false;
-  const n = areas.length;
-  const ok = await confirmDialog(
-    `Sladde ${n} ${n === 1 ? "område" : "områder"}?\n\nAlt under områdene – tekst, bilder, figurer og kommentarer – fjernes fra dokumentet og dekkes med svart. Du kan angre med Ctrl+Z til du lagrer; etter at fila er lagret, kan innholdet ikke hentes tilbake.\n\nTips: bruk «Lagre som…», så beholder du originalen.`,
-  );
-  if (!ok || current !== tab) return false;
+  const hidden = await redactionDialog(tab, areas.length);
+  if (!hidden || current !== tab) return false;
   const b = busy("Sladder…");
   try {
     await bakeForms(tab);
-    const { bytes, stats } = await redactPdf(tab.bytes, areas, browserCodec);
+    const { bytes, stats, hidden: removed } = await redactPdf(tab.bytes, areas, browserCodec, hidden);
     if (current !== tab) return false;
     await replaceContent(tab, bytes, Array.from({ length: tab.doc.numPages }, (_, i) => i), viewer.current);
     const own = measure.removeInAreas(areas) + markup.removeInAreas(areas);
@@ -216,8 +218,12 @@ async function applyRedaction(areas: RedactArea[]): Promise<boolean> {
     const parts: string[] = [];
     if (stats.glyphs) parts.push(`${stats.glyphs} tegn fjernet`);
     if (stats.images) parts.push(`${stats.images} ${stats.images === 1 ? "bilde" : "bilder"} svertet`);
-    if (stats.paths) parts.push(`${stats.paths} ${stats.paths === 1 ? "figur" : "figurer"} fjernet`);
+    if (stats.paths) parts.push(`${stats.paths} ${stats.paths === 1 ? "figur" : "figurer"} fjernet eller skåret til`);
     if (stats.annotations + own) parts.push(`${stats.annotations + own} ${stats.annotations + own === 1 ? "kommentar" : "kommentarer"} fjernet`);
+    if (removed?.metadata) parts.push("metadata fjernet");
+    if (removed?.attachments) parts.push(`${removed.attachments} vedlegg fjernet`);
+    if (removed?.scripts) parts.push("skript fjernet");
+    if (removed?.bookmarks) parts.push("bokmerker fjernet");
     toast(`Sladdet${parts.length ? `: ${parts.join(", ")}` : ""}. Lagre med «Lagre som…» for å beholde originalen. Ctrl+Z angrer.`, "success");
     return true;
   } catch (e) {
@@ -226,6 +232,110 @@ async function applyRedaction(areas: RedactArea[]): Promise<boolean> {
   } finally {
     b.done();
   }
+}
+
+const HIDDEN_KEY = "redactHidden";
+
+/**
+ * Spør før sladdingen låses, og hva som skal fjernes i tillegg (skjult informasjon
+ * i hele dokumentet). Viser hva dokumentet faktisk har, så valget er lett å ta.
+ */
+async function redactionDialog(tab: OpenDoc, n: number): Promise<HiddenInfoOptions | null> {
+  const doc = tab.doc;
+  const [meta, attachments, outline] = await Promise.all([
+    doc.getMetadata().catch(() => null),
+    doc.getAttachments().catch(() => null),
+    doc.getOutline().catch(() => null),
+  ]);
+  const info = (meta?.info ?? {}) as Record<string, unknown>;
+  const labels: Array<[string, string]> = [["Title", "Tittel"], ["Author", "Forfatter"], ["Subject", "Emne"], ["Keywords", "Stikkord"], ["Creator", "Laget med"], ["Producer", "PDF fra"]];
+  const metaText = labels
+    .map(([k, label]) => (typeof info[k] === "string" && (info[k] as string).trim() ? `${label}: ${(info[k] as string).trim()}` : null))
+    .filter((x): x is string => !!x);
+  const hasMeta = metaText.length > 0 || !!meta?.metadata;
+  const files = attachments ? [...attachments.values()].map((a) => (a as { filename?: string }).filename ?? "fil") : [];
+  const marks = outline?.length ?? 0;
+  let saved: Partial<HiddenInfoOptions> = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "{}");
+  } catch {
+    /* standardvalg */
+  }
+  const box = (key: keyof HiddenInfoOptions, title: string, detail: string, present: boolean, def: boolean) => {
+    const input = h("input", { type: "checkbox", name: key });
+    input.checked = present && (saved[key] ?? def);
+    input.disabled = !present;
+    return h("label", { class: "choice" }, input, h("span", {}, h("strong", {}, title), h("small", { class: "muted" }, present ? detail : "Finnes ikke i dokumentet")));
+  };
+  const body = h(
+    "div",
+    { class: "form" },
+    h("p", {}, `Alt under ${n === 1 ? "området" : `de ${n} områdene`} – tekst, bilder, figurer og kommentarer – fjernes fra dokumentet og dekkes med svart. Figurer som bare delvis ligger i et område, skjæres til ved kanten.`),
+    h("p", { class: "muted" }, "Ctrl+Z angrer til du lagrer. Etter at fila er lagret, kan innholdet ikke hentes tilbake. Bruk «Lagre som…», så beholder du originalen."),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Fjern også skjult informasjon"),
+      box("metadata", "Dokumentinfo og metadata", metaText.length ? metaText.join(" · ") : "Metadata fra programmet som laget fila", hasMeta, true),
+      box("attachments", "Vedlegg", `${files.length} ${files.length === 1 ? "fil" : "filer"}: ${files.slice(0, 4).join(", ")}${files.length > 4 ? " …" : ""}`, files.length > 0, true),
+      box("scripts", "Skript og automatiske handlinger", "JavaScript og handlinger som kjøres når fila åpnes, skrives ut o.l. Vanlige lenker beholdes.", true, true),
+      box("bookmarks", "Bokmerker", `${marks} ${marks === 1 ? "bokmerke" : "bokmerker"} på øverste nivå. Fjern dem hvis titlene kan avsløre det du sladder.`, marks > 0, false),
+    ),
+  );
+  return new Promise((resolve) => {
+    let result: HiddenInfoOptions | null = null;
+    const ok = () => {
+      const get = (k: keyof HiddenInfoOptions) => (body.querySelector(`input[name=${k}]`) as HTMLInputElement).checked;
+      result = { metadata: get("metadata"), attachments: get("attachments"), scripts: get("scripts"), bookmarks: get("bookmarks") };
+      // Valgene huskes, men bare for det dokumentet faktisk hadde.
+      const remember = { ...saved };
+      for (const k of Object.keys(result) as Array<keyof HiddenInfoOptions>) {
+        if (!(body.querySelector(`input[name=${k}]`) as HTMLInputElement).disabled) remember[k] = result[k];
+      }
+      try {
+        localStorage.setItem(HIDDEN_KEY, JSON.stringify(remember));
+      } catch {
+        /* ikke kritisk */
+      }
+      close();
+    };
+    const close = modal(`Sladde ${n} ${n === 1 ? "område" : "områder"}?`, body, [button("Avbryt", null, () => close()), button("Sladd", "redact", ok, { primary: true, className: "danger" })], () =>
+      resolve(result),
+    );
+  });
+}
+
+/**
+ * Sladding i to trinn: lagrer områdene som sladdemerker i fila uten å fjerne noe,
+ * så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro). Lagres
+ * som en kopi, så originalen ikke endres.
+ */
+async function markRedactionForReview(areas: RedactArea[]): Promise<boolean> {
+  const tab = current;
+  if (!tab) return false;
+  const n = areas.length;
+  const ok = await confirmDialog(
+    n
+      ? `Lagre ${n} ${n === 1 ? "område" : "områder"} som forslag til sladding?\n\nInnholdet under blir IKKE fjernet: alle som åpner fila, kan lese det. Send fila bare til dem som skal vurdere sladdingen.\n\nI Acrobat Pro vises områdene med rød ramme. Mottakeren kan endre dem og låse sladdingen med «Bruk» (Apply) i sladdeverktøyet. I ArkiPDF låses den med «Sladd».`
+      : "Fjerne forslagene til sladding fra fila?",
+  );
+  if (!ok || current !== tab) return false;
+  const b = busy("Merker for sladding…");
+  try {
+    await bakeForms(tab);
+    const bytes = await writeRedactMarks(tab.bytes, areas);
+    if (current !== tab) return false;
+    await replaceContent(tab, bytes, Array.from({ length: tab.doc.numPages }, (_, i) => i), viewer.current);
+    redactor.seed(tab.doc, areas);
+    showCurrent();
+  } catch (e) {
+    toast(`Kunne ikke merke for sladding: ${errorMessage(e)}`, "error");
+    return false;
+  } finally {
+    b.done();
+  }
+  await saveDoc(true, n ? " (sladding til vurdering)" : " (endret)");
+  return true;
 }
 
 /** Finner Windows-fonten for en font i PDF-en (se fonts.ts). */
@@ -264,12 +374,12 @@ async function applyTextEdit(line: TextLine, text: string): Promise<void> {
  * Lagrer mål og markeringer i fila, sammen med sideendringer som bare finnes
  * i minnet, og åpner den på nytt på samme side (med verktøyet fortsatt på).
  */
-async function saveAnnotations(saveAs = false): Promise<boolean> {
+async function saveAnnotations(saveAs = false, suffix = " (endret)"): Promise<boolean> {
   const tab = current;
   if (!tab) return false;
   let path = tab.path;
   if (tab.unsaved || saveAs) {
-    const target = await pickSavePath(saveAs ? tab.path.replace(/\.pdf$/i, " (endret).pdf") : path, tab.unsaved ? "Lagre PDF" : "Lagre som");
+    const target = await pickSavePath(saveAs ? tab.path.replace(/\.pdf$/i, `${suffix}.pdf`) : path, tab.unsaved ? "Lagre PDF" : "Lagre som");
     if (!target || current !== tab) return false;
     path = target;
   } else if ((measure.dirty || markup.dirty || tab.modified) && !(await confirmSigned(tab))) return false;
@@ -1123,7 +1233,7 @@ function showCurrent(): void {
       tab.measure = measure.state;
     }
     textEdit.setDocument(tab.doc);
-    redactor.setDocument(tab.doc);
+    redactor.setDocument(tab.doc, tab.bytes);
     if (tab.markup) markup.useDocument(tab.markup);
     else {
       markup.close();
@@ -1416,17 +1526,17 @@ async function confirmSigned(tab: OpenDoc): Promise<boolean> {
 }
 
 /** Lagrer dokumentet (Ctrl+S), eller som ny fil (Ctrl+Shift+S). Mål som ikke er lagret, blir med. */
-async function saveDoc(saveAs = false): Promise<void> {
+async function saveDoc(saveAs = false, suffix = " (endret)"): Promise<void> {
   const tab = current;
   if (!tab) return;
   // Mål og markeringer skrives inn i hele dokumentet, med sideendringene, som så åpnes på nytt.
-  if (measure.dirty || markup.dirty || tab.formsDirty) return void (await saveAnnotations(saveAs));
+  if (measure.dirty || markup.dirty || tab.formsDirty) return void (await saveAnnotations(saveAs, suffix));
   if (tab.unsaved) return saveUnsaved();
   if (!tab.modified && !saveAs) return;
   if (!saveAs && !(await confirmSigned(tab))) return;
   let target = tab.path;
   if (saveAs) {
-    const picked = await pickSavePath(tab.path.replace(/\.pdf$/i, " (endret).pdf"), "Lagre som");
+    const picked = await pickSavePath(tab.path.replace(/\.pdf$/i, `${suffix}.pdf`), "Lagre som");
     if (!picked || current !== tab) return;
     target = picked;
   }
