@@ -1,8 +1,12 @@
 // «Sladd»: merk områder (dra, eller søk etter tekst), se over, og sladd.
 // Selve fjerningen gjøres i redact-pdf.ts når man trykker «Sladd».
+//
+// Merkingene kan også lagres i fila uten å sladde («Til vurdering…»), som
+// sladdemerker som Acrobat Pro kan låse. Sladdemerker i fila (også fra Acrobat)
+// leses inn som merkinger når dokumentet åpnes.
 import type { Pt } from "./measure-math";
 import type { PDFDocumentProxy } from "./pdf";
-import type { Rect, RedactArea } from "./redact-pdf";
+import { readRedactMarks, type Rect, type RedactArea } from "./redact-pdf";
 import { button, h, toast } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
 
@@ -29,12 +33,21 @@ export class Redactor {
   private layers = new Map<number, Layer>();
   private drawing: { page: number; a: Pt; b: Pt; x: number; y: number } | null = null;
   private toolBefore: "select" | "hand" = "select";
+  /** Merkingene slik de står i fila som sladdemerker (for å se om de er endret). */
+  private fileMarks = new WeakMap<PDFDocumentProxy, string>();
   private applyBtn: HTMLButtonElement;
+  private reviewBtn: HTMLButtonElement;
+  private status: HTMLSpanElement;
+  private hint: HTMLSpanElement;
   private search: HTMLInputElement;
 
   onChange: () => void = () => {};
   /** Sladder områdene (hovedprogrammet skriver endringen inn i dokumentet). */
   onApply: (areas: RedactArea[]) => Promise<boolean> = async () => false;
+  /** Lagrer områdene som sladdemerker uten å sladde (sladding i to trinn). */
+  onMarkForReview: (areas: RedactArea[]) => Promise<boolean> = async () => false;
+  /** Dokumentet som ble åpnet, har sladdemerker (forslag til sladding). */
+  onMarksInFile: (doc: PDFDocumentProxy, count: number) => void = () => {};
 
   constructor(private readonly viewer: Viewer) {
     this.search = h("input", { type: "search", class: "redact-search", placeholder: "Søk etter tekst å sladde, f.eks. et beløp", "aria-label": "Søk etter tekst å sladde" });
@@ -44,6 +57,11 @@ export class Redactor {
       if (e.key === "Escape") this.search.blur();
     });
     this.applyBtn = button("Sladd", "redact", () => void this.apply(), { primary: true, className: "danger", title: "Fjern innholdet under de merkede områdene for godt" });
+    this.reviewBtn = button("Til vurdering…", null, () => void this.markForReview(), {
+      title: "Lagre merkingene i fila uten å sladde, så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro)",
+    });
+    this.status = h("span", { class: "measure-hint redact-status" });
+    this.hint = h("span", { class: "measure-hint muted" }, "Dra over det som skal sladdes · klikk en merking og trykk Delete for å fjerne den");
     this.bar = h(
       "div",
       { class: "subbar redact-bar", hidden: true },
@@ -51,8 +69,10 @@ export class Redactor {
       this.search,
       button("Merk treff", null, () => void this.markMatches(), { title: "Merk alle steder teksten står, i hele dokumentet" }),
       h("span", { class: "sep" }),
-      h("span", { class: "measure-hint muted" }, "Dra over det som skal sladdes · klikk en merking og trykk Delete for å fjerne den"),
+      this.hint,
       button("Fjern merkingene", null, () => this.clear(), { className: "ghost" }),
+      this.status,
+      this.reviewBtn,
       this.applyBtn,
       button("", "close", () => this.close(), { title: "Avslutt sladding (Esc)", className: "ghost" }),
     );
@@ -81,11 +101,37 @@ export class Redactor {
     return this.marksByDoc.get(doc)?.length ?? 0;
   }
 
-  setDocument(doc: PDFDocumentProxy | null): void {
+  /**
+   * Nytt dokument. Første gang et dokument vises, leses sladdemerkene i fila
+   * (`bytes`) inn som merkinger.
+   */
+  setDocument(doc: PDFDocumentProxy | null, bytes: Uint8Array | null = null): void {
     this.drawing = null;
     this.selected = null;
     this.doc = doc;
     this.layers.clear();
+    const fresh = !!doc && !!bytes && !this.marksByDoc.has(doc);
+    this.refreshBar();
+    if (!doc || !bytes || !fresh) return;
+    readRedactMarks(bytes)
+      .then((areas) => {
+        // Har man rukket å merke selv, blir merkingene stående.
+        if (!areas.length || this.marksByDoc.get(doc)?.length) return;
+        this.seed(doc, areas);
+        this.onMarksInFile(doc, areas.length);
+      })
+      .catch(() => {
+        /* Uleselig eller kryptert: ingen merker. */
+      });
+  }
+
+  /** Merkingene til et dokument der områdene står som sladdemerker i fila. */
+  seed(doc: PDFDocumentProxy, areas: RedactArea[]): void {
+    this.marksByDoc.set(doc, areas.map((a) => ({ page: a.page, rect: [...a.rect] as Rect, id: this.nextId++ })));
+    this.fileMarks.set(doc, signature(areas));
+    if (this.doc !== doc) return;
+    this.selected = null;
+    this.redrawAll();
     this.refreshBar();
   }
 
@@ -137,6 +183,19 @@ export class Redactor {
     const n = this.marks.length;
     this.applyBtn.disabled = !n;
     this.applyBtn.querySelector("span")!.textContent = n ? `Sladd (${n})` : "Sladd";
+    const inFile = this.doc ? this.fileMarks.get(this.doc) : undefined;
+    const changed = inFile !== undefined && inFile !== signature(this.marks);
+    // Til vurdering: når det er noe å lagre, eller merkene i fila skal endres.
+    this.reviewBtn.disabled = !n && !changed;
+    this.status.textContent = inFile === undefined ? "" : changed ? "Endret siden merkene i fila" : "Forslag fra fila – ikke sladdet ennå";
+    // Linja har ikke plass til begge: forslag fra fila er viktigere enn hjelpeteksten.
+    this.status.hidden = inFile === undefined;
+    this.hint.hidden = inFile !== undefined;
+    this.status.title = inFile === undefined ? "" : "Fila har sladdemerker som ikke er låst. «Sladd» låser sladdingen; «Til vurdering…» lagrer endringer i merkingene.";
+  }
+
+  private async markForReview(): Promise<void> {
+    await this.onMarkForReview(this.marks.map((m) => ({ page: m.page, rect: m.rect })));
   }
 
   private clear(): void {
@@ -301,4 +360,12 @@ export class Redactor {
     if (d) nodes.push(poly([Math.min(d.a[0], d.b[0]), Math.min(d.a[1], d.b[1]), Math.max(d.a[0], d.b[0]), Math.max(d.a[1], d.b[1])], "redact-mark drawing"));
     layer.svg.replaceChildren(...nodes);
   }
+}
+
+/** Sammenligner merkinger uavhengig av rekkefølge (avrundet, så små tallforskjeller ikke teller). */
+function signature(areas: RedactArea[]): string {
+  return areas
+    .map((a) => `${a.page}:${a.rect.map((v) => v.toFixed(1)).join(",")}`)
+    .sort()
+    .join("|");
 }

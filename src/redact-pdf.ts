@@ -10,7 +10,30 @@
 // - Kommentarer og skjemafelt som berører et område, fjernes.
 // - Skjulte kopier av innholdet fjernes: miniatyrbilder av sidene og
 //   Illustrator-data (PieceInfo), og alt som ikke lenger brukes.
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, decodePDFRawStream, rgb } from "pdf-lib";
+//
+// Sladding i to trinn: merkingene kan også lagres som sladdemerker (Redact-
+// kommentarer, PDF 1.7 12.5.6.23) uten at noe fjernes. Mottakeren ser da hva som
+// er foreslått sladdet, og kan endre og låse sladdingen i Acrobat Pro («Bruk
+// sladding») eller i ArkiPDF. Innholdet under står i fila til sladdingen låses.
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFRawStream,
+  PDFRef,
+  PDFString,
+  decodePDFRawStream,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
+  rgb,
+  setLineWidth,
+  setStrokingRgbColor,
+  stroke,
+} from "pdf-lib";
 import { collectGarbage, colorSpace, defaultDecode, filterNames, flateImage, jpegStream, pixels, type ImageCodec } from "./compress.ts";
 import type { Pt } from "./measure-math.ts";
 import { IDENTITY, applyEdits, apply, fmt, fontInfo, mul, pageContent, parseContent, type FontInfo, type Matrix, type Op } from "./textedit-pdf.ts";
@@ -421,6 +444,8 @@ export async function redactPdf(bytes: Uint8Array, areas: RedactArea[], codec: I
   const stats: RedactStats = { glyphs: 0, images: 0, paths: 0, annotations: 0 };
   const pages = doc.getPages();
   const removedAnnots = new Set<string>();
+  // Sladdemerkene er brukt (eller fjernet av den som sladder), og skal ikke stå igjen.
+  removeRedactMarks(doc);
 
   for (const [index, page] of pages.entries()) {
     const rects = areas.filter((a) => a.page === index).map((a) => a.rect);
@@ -483,4 +508,128 @@ export async function redactPdf(bytes: Uint8Array, areas: RedactArea[], codec: I
   // Alt som ikke lenger brukes (gamle innholdsstrømmer, bilder, kommentarer) fjernes fra fila.
   collectGarbage(ctx);
   return { bytes: await doc.save(), stats };
+}
+
+// ---------- Sladding i to trinn: sladdemerker (Redact) ----------
+
+/** Fargen på merket før sladdingen er låst (som i Acrobat), og fargen sladdingen får. */
+const MARK_RGB: [number, number, number] = [0.85, 0.16, 0.12];
+const FILL_RGB: [number, number, number] = [0, 0, 0];
+
+function isRedactMark(d: PDFDict | undefined): boolean {
+  return d?.get(N("Subtype"))?.toString() === "/Redact";
+}
+
+/** Fjerner alle sladdemerker i dokumentet. Gir antallet. */
+function removeRedactMarks(doc: PDFDocument): number {
+  const ctx = doc.context;
+  let n = 0;
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots();
+    if (!annots) continue;
+    const keep: PDFRef[] = [];
+    let removed = false;
+    for (let i = 0; i < annots.size(); i++) {
+      const ref = annots.get(i);
+      const dict = annots.lookupMaybe(i, PDFDict);
+      if (!isRedactMark(dict)) {
+        if (ref instanceof PDFRef) keep.push(ref);
+        continue;
+      }
+      removed = true;
+      n++;
+      const ap = dict!.lookupMaybe(N("AP"), PDFDict)?.get(N("N"));
+      if (ap instanceof PDFRef) ctx.delete(ap);
+      if (ref instanceof PDFRef) ctx.delete(ref);
+    }
+    if (!removed) continue;
+    if (keep.length) page.node.set(N("Annots"), ctx.obj(keep));
+    else page.node.delete(N("Annots"));
+  }
+  return n;
+}
+
+/** Dato på PDF-formatet D:ÅÅÅÅMMDDttmmssZ. */
+function pdfDate(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `D:${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+}
+
+/**
+ * Lagrer områdene som sladdemerker uten å fjerne noe (første trinn). Merker som
+ * står i fila fra før, erstattes. Merkene vises med rød ramme, og blir svarte når
+ * sladdingen låses i Acrobat Pro eller ArkiPDF.
+ */
+export async function writeRedactMarks(bytes: Uint8Array, areas: RedactArea[]): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  if (doc.isEncrypted) throw new Error("Dokumentet er kryptert og kan ikke endres.");
+  const ctx = doc.context;
+  removeRedactMarks(doc);
+  const pages = doc.getPages();
+  const now = PDFString.of(pdfDate(new Date()));
+  const stamp = Date.now().toString(36);
+  areas.forEach((a, i) => {
+    const page = pages[a.page];
+    if (!page) return;
+    const r: Rect = [Math.min(a.rect[0], a.rect[2]), Math.min(a.rect[1], a.rect[3]), Math.max(a.rect[0], a.rect[2]), Math.max(a.rect[1], a.rect[3])];
+    const w = r[2] - r[0];
+    const h = r[3] - r[1];
+    if (w <= 0 || h <= 0) return;
+    // Utseendet før sladdingen låses: rød ramme langs kanten av området.
+    const lw = Math.min(1.5, w / 4, h / 4);
+    const ap = ctx.formXObject(
+      [pushGraphicsState(), setStrokingRgbColor(...MARK_RGB), setLineWidth(lw), rectangle(r[0] + lw / 2, r[1] + lw / 2, w - lw, h - lw), stroke(), popGraphicsState()],
+      { BBox: r, Matrix: [1, 0, 0, 1, 0, 0] },
+    );
+    const annot = ctx.obj({
+      Type: "Annot",
+      Subtype: "Redact",
+      Rect: r,
+      // Ett område: QuadPoints som Acrobat skriver dem (øvre venstre, øvre høyre, nedre venstre, nedre høyre).
+      QuadPoints: [r[0], r[3], r[2], r[3], r[0], r[1], r[2], r[1]],
+      C: MARK_RGB,
+      IC: FILL_RGB,
+      F: 4,
+      NM: PDFString.of(`arkipdf-sladd-${stamp}-${i}`),
+      T: PDFHexString.fromText("ArkiPDF"),
+      Contents: PDFHexString.fromText("Foreslått sladding"),
+      M: now,
+      CreationDate: now,
+      AP: { N: ctx.register(ap) },
+    } as never);
+    page.node.addAnnot(ctx.register(annot));
+  });
+  return doc.save();
+}
+
+/**
+ * Leser sladdemerkene i fila (fra ArkiPDF, Acrobat eller andre): ett område per
+ * firkant i QuadPoints (merket tekst over flere linjer), ellers Rect.
+ */
+export async function readRedactMarks(bytes: Uint8Array): Promise<RedactArea[]> {
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  const out: RedactArea[] = [];
+  const nums = (a: PDFArray | undefined) => a?.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : NaN)) ?? [];
+  doc.getPages().forEach((page, index) => {
+    const annots = page.node.Annots();
+    if (!annots) return;
+    for (let i = 0; i < annots.size(); i++) {
+      const dict = annots.lookupMaybe(i, PDFDict);
+      if (!dict || !isRedactMark(dict)) continue;
+      const rect = nums(dict.lookupMaybe(N("Rect"), PDFArray));
+      const q = nums(dict.lookupMaybe(N("QuadPoints"), PDFArray));
+      const rects: Rect[] = [];
+      if (q.length >= 8 && q.length % 8 === 0 && q.every(Number.isFinite)) {
+        for (let k = 0; k < q.length; k += 8) {
+          const xs = [q[k], q[k + 2], q[k + 4], q[k + 6]];
+          const ys = [q[k + 1], q[k + 3], q[k + 5], q[k + 7]];
+          rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+        }
+      } else if (rect.length === 4 && rect.every(Number.isFinite)) {
+        rects.push([Math.min(rect[0], rect[2]), Math.min(rect[1], rect[3]), Math.max(rect[0], rect[2]), Math.max(rect[1], rect[3])]);
+      }
+      for (const r of rects) if (r[2] - r[0] > 0.1 && r[3] - r[1] > 0.1) out.push({ page: index, rect: r });
+    }
+  });
+  return out;
 }

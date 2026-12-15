@@ -5,7 +5,7 @@ import { PDFDocument, PDFName, PDFRawStream, decodePDFRawStream, rgb } from "pdf
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { redactPdf } from "../src/redact-pdf.ts";
+import { readRedactMarks, redactPdf, writeRedactMarks } from "../src/redact-pdf.ts";
 
 const ttf = readFileSync(new URL("../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf", import.meta.url));
 const noCodec = { resize: async () => { throw new Error("ikke brukt"); }, jpeg: async () => { throw new Error("ikke brukt"); } };
@@ -78,6 +78,67 @@ assert.equal(out2.catalog.get(PDFName.of("PieceInfo")), undefined);
   const at = (x, y) => pix[(y * 100 + x) * 3];
   assert.equal(at(10, 25), 0, "venstre del (x 250–350) er svart");
   assert.equal(at(90, 25), 255, "høyre del er urørt");
+}
+
+// Standardfont som ikke er bygd inn (ingen /Widths): tegnene finnes der de faktisk står.
+{
+  const sd = await PDFDocument.create();
+  const helv = await sd.embedFont("Helvetica");
+  const t = "Dør D12 er endret fra 900 til 1000 mm bredde.";
+  sd.addPage([595, 842]).drawText(t, { x: 60, y: 700, size: 14, font: helv });
+  const start = 60 + helv.widthOfTextAtSize("Dør D12 er", 14) + 1;
+  const end = 60 + helv.widthOfTextAtSize(t, 14) + 1;
+  const r = await redactPdf(await sd.save(), [{ page: 0, rect: [start, 695, end, 712] }], noCodec);
+  const rp = await (await getDocument({ data: r.bytes.slice(), standardFontDataUrl: "node_modules/pdfjs-dist/standard_fonts/" }).promise).getPage(1);
+  const left = (await rp.getTextContent()).items.map((i) => i.str).join("").trim();
+  assert.equal(left, "Dør D12 er", "alt i området er fjernet, og resten står der det stod");
+}
+
+// Sladding i to trinn: merkene lagres som Redact-kommentarer, og ingenting fjernes.
+{
+  const marked = await writeRedactMarks(bytes, areas);
+  const md = await getDocument({ data: marked.slice(), standardFontDataUrl: "node_modules/pdfjs-dist/standard_fonts/" }).promise;
+  const mp = await md.getPage(1);
+  const text = (await mp.getTextContent()).items.map((i) => i.str).join("");
+  assert.ok(text.includes("1 250 000"), "teksten står i fila til sladdingen låses");
+  const redacts = (await mp.getAnnotations()).filter((a) => a.subtype === "Redact");
+  assert.equal(redacts.length, 2);
+  for (const [i, a] of redacts.entries()) {
+    assert.deepEqual(Array.from(a.rect).map((v) => Math.round(v)), areas[i].rect.map((v) => Math.round(v)));
+    assert.equal(a.contentsObj?.str, "Foreslått sladding");
+  }
+  // Det Acrobat trenger: Subtype Redact, Rect, QuadPoints innenfor Rect, svart fyll (IC) og et utseende.
+  const ld = await PDFDocument.load(marked);
+  const annot = ld.getPage(0).node.Annots().asArray().map((r) => ld.context.lookup(r)).find((d) => d.get(PDFName.of("Subtype"))?.toString() === "/Redact");
+  assert.deepEqual(annot.lookup(PDFName.of("IC")).asArray().map((n) => n.asNumber()), [0, 0, 0]);
+  const rect = annot.lookup(PDFName.of("Rect")).asArray().map((n) => n.asNumber());
+  const quad = annot.lookup(PDFName.of("QuadPoints")).asArray().map((n) => n.asNumber());
+  assert.equal(quad.length, 8);
+  for (let i = 0; i < 8; i += 2) assert.ok(quad[i] >= rect[0] && quad[i] <= rect[2] && quad[i + 1] >= rect[1] && quad[i + 1] <= rect[3]);
+  assert.ok(annot.lookup(PDFName.of("AP")).get(PDFName.of("N")), "utseende (rød ramme)");
+  // Kommentaren som stod der fra før, er urørt.
+  assert.ok((await mp.getAnnotations()).some((a) => a.subtype === "Text"));
+
+  // Merkene leses inn igjen (også fra andre programmer, med QuadPoints over flere linjer).
+  assert.deepEqual((await readRedactMarks(marked)).map((a) => a.rect.map(Math.round)), areas.map((a) => a.rect.map(Math.round)));
+  const acro = await PDFDocument.load(bytes);
+  acro.getPage(0).node.addAnnot(acro.context.register(acro.context.obj({
+    Type: "Annot", Subtype: "Redact", Rect: [50, 600, 300, 640],
+    QuadPoints: [50, 640, 300, 640, 50, 625, 300, 625, 50, 615, 120, 615, 50, 600, 120, 600],
+  })));
+  assert.deepEqual((await readRedactMarks(await acro.save())).map((a) => a.rect), [[50, 625, 300, 640], [50, 600, 120, 615]]);
+
+  // Lagres på nytt: merkene erstattes, ikke dobbelt.
+  const again = await writeRedactMarks(marked, areas.slice(0, 1));
+  assert.equal((await readRedactMarks(again)).length, 1);
+  assert.equal((await readRedactMarks(await writeRedactMarks(again, []))).length, 0);
+
+  // Andre trinn: sladdingen låses. Teksten er borte, og merkene er brukt opp.
+  const locked = await redactPdf(marked, await readRedactMarks(marked), noCodec);
+  assert.equal((await readRedactMarks(locked.bytes)).length, 0);
+  const lp = await (await getDocument({ data: locked.bytes.slice(), standardFontDataUrl: "node_modules/pdfjs-dist/standard_fonts/" }).promise).getPage(1);
+  assert.ok(!(await lp.getTextContent()).items.map((i) => i.str).join("").includes("1 250 000"));
+  assert.equal((await lp.getAnnotations()).filter((a) => a.subtype === "Redact").length, 0);
 }
 
 console.log("sladding: OK");

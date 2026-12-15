@@ -37,7 +37,7 @@ import { openPrintDialog } from "./print";
 import { openShrinkDialog } from "./shrink";
 import { checkForUpdates } from "./update";
 import { Redactor } from "./redact";
-import { redactPdf, type RedactArea } from "./redact-pdf";
+import { redactPdf, writeRedactMarks, type RedactArea } from "./redact-pdf";
 import { Search } from "./search";
 import { TextEditor } from "./textedit";
 import { loadForRuns, replaceLine, textRuns, type TextLine } from "./textedit-pdf";
@@ -142,6 +142,11 @@ markup.onChange = () => refresh();
 textEdit.onChange = () => refresh();
 redactor.onChange = () => refresh();
 redactor.onApply = (areas) => applyRedaction(areas);
+redactor.onMarkForReview = (areas) => markRedactionForReview(areas);
+redactor.onMarksInFile = (doc, n) => {
+  if (current?.doc !== doc) return;
+  toast(`Dokumentet har ${n} ${n === 1 ? "område" : "områder"} merket for sladding, men ikke sladdet ennå. Åpne «Sladd» for å se over og låse sladdingen.`);
+};
 const redactBtn = docBtn(button("Sladd", "redact", () => toggleRedact(), { title: "Sladd: fjern tekst, bilder og annet for godt", className: "keep-label" }));
 textEdit.onEdit = (line, text) => applyTextEdit(line, text);
 // Tekstkommandoene leses med pdf-lib fra fanens bytes (én gang per versjon av dokumentet).
@@ -228,6 +233,39 @@ async function applyRedaction(areas: RedactArea[]): Promise<boolean> {
   }
 }
 
+/**
+ * Sladding i to trinn: lagrer områdene som sladdemerker i fila uten å fjerne noe,
+ * så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro). Lagres
+ * som en kopi, så originalen ikke endres.
+ */
+async function markRedactionForReview(areas: RedactArea[]): Promise<boolean> {
+  const tab = current;
+  if (!tab) return false;
+  const n = areas.length;
+  const ok = await confirmDialog(
+    n
+      ? `Lagre ${n} ${n === 1 ? "område" : "områder"} som forslag til sladding?\n\nInnholdet under blir IKKE fjernet: alle som åpner fila, kan lese det. Send fila bare til dem som skal vurdere sladdingen.\n\nI Acrobat Pro vises områdene med rød ramme. Mottakeren kan endre dem og låse sladdingen med «Bruk» (Apply) i sladdeverktøyet. I ArkiPDF låses den med «Sladd».`
+      : "Fjerne forslagene til sladding fra fila?",
+  );
+  if (!ok || current !== tab) return false;
+  const b = busy("Merker for sladding…");
+  try {
+    await bakeForms(tab);
+    const bytes = await writeRedactMarks(tab.bytes, areas);
+    if (current !== tab) return false;
+    await replaceContent(tab, bytes, Array.from({ length: tab.doc.numPages }, (_, i) => i), viewer.current);
+    redactor.seed(tab.doc, areas);
+    showCurrent();
+  } catch (e) {
+    toast(`Kunne ikke merke for sladding: ${errorMessage(e)}`, "error");
+    return false;
+  } finally {
+    b.done();
+  }
+  await saveDoc(true, n ? " (sladding til vurdering)" : " (endret)");
+  return true;
+}
+
 /** Finner Windows-fonten for en font i PDF-en (se fonts.ts). */
 async function loadSystemFont(name: string): Promise<Uint8Array | null> {
   for (const file of fontFiles(name)) {
@@ -264,12 +302,12 @@ async function applyTextEdit(line: TextLine, text: string): Promise<void> {
  * Lagrer mål og markeringer i fila, sammen med sideendringer som bare finnes
  * i minnet, og åpner den på nytt på samme side (med verktøyet fortsatt på).
  */
-async function saveAnnotations(saveAs = false): Promise<boolean> {
+async function saveAnnotations(saveAs = false, suffix = " (endret)"): Promise<boolean> {
   const tab = current;
   if (!tab) return false;
   let path = tab.path;
   if (tab.unsaved || saveAs) {
-    const target = await pickSavePath(saveAs ? tab.path.replace(/\.pdf$/i, " (endret).pdf") : path, tab.unsaved ? "Lagre PDF" : "Lagre som");
+    const target = await pickSavePath(saveAs ? tab.path.replace(/\.pdf$/i, `${suffix}.pdf`) : path, tab.unsaved ? "Lagre PDF" : "Lagre som");
     if (!target || current !== tab) return false;
     path = target;
   } else if ((measure.dirty || markup.dirty || tab.modified) && !(await confirmSigned(tab))) return false;
@@ -1123,7 +1161,7 @@ function showCurrent(): void {
       tab.measure = measure.state;
     }
     textEdit.setDocument(tab.doc);
-    redactor.setDocument(tab.doc);
+    redactor.setDocument(tab.doc, tab.bytes);
     if (tab.markup) markup.useDocument(tab.markup);
     else {
       markup.close();
@@ -1416,17 +1454,17 @@ async function confirmSigned(tab: OpenDoc): Promise<boolean> {
 }
 
 /** Lagrer dokumentet (Ctrl+S), eller som ny fil (Ctrl+Shift+S). Mål som ikke er lagret, blir med. */
-async function saveDoc(saveAs = false): Promise<void> {
+async function saveDoc(saveAs = false, suffix = " (endret)"): Promise<void> {
   const tab = current;
   if (!tab) return;
   // Mål og markeringer skrives inn i hele dokumentet, med sideendringene, som så åpnes på nytt.
-  if (measure.dirty || markup.dirty || tab.formsDirty) return void (await saveAnnotations(saveAs));
+  if (measure.dirty || markup.dirty || tab.formsDirty) return void (await saveAnnotations(saveAs, suffix));
   if (tab.unsaved) return saveUnsaved();
   if (!tab.modified && !saveAs) return;
   if (!saveAs && !(await confirmSigned(tab))) return;
   let target = tab.path;
   if (saveAs) {
-    const picked = await pickSavePath(tab.path.replace(/\.pdf$/i, " (endret).pdf"), "Lagre som");
+    const picked = await pickSavePath(tab.path.replace(/\.pdf$/i, `${suffix}.pdf`), "Lagre som");
     if (!picked || current !== tab) return;
     target = picked;
   }

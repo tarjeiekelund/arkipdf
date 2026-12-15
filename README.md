@@ -195,6 +195,16 @@ og trykk **Sladd**.
 - Skjulte kopier fjernes også: miniatyrbilder av sidene, Illustrator-data og
   alt i fila som ikke lenger brukes.
 - Ctrl+Z angrer til du lagrer. Bruk **Lagre som…**, så beholder du originalen.
+- **Sladding i to trinn (til vurdering):** trykk **Til vurdering…** i stedet
+  for **Sladd**. Merkingene lagres da i en kopi av fila som forslag til
+  sladding, uten at noe fjernes, slik «Merk for sladding» i Acrobat. Mottakeren
+  (f.eks. et innkjøpskontor) ser områdene med rød ramme, og kan endre dem og
+  låse sladdingen i Acrobat Pro med «Bruk» (Apply) i sladdeverktøyet, eller i
+  ArkiPDF med **Sladd**. **Innholdet under står i fila til sladdingen er
+  låst**, så send fila bare til dem som skal vurdere den.
+- Åpner du en fil med forslag til sladding (fra ArkiPDF eller Acrobat), sier
+  ArkiPDF fra, og områdene ligger klare i **Sladd**. Endrer du dem, lagrer
+  **Til vurdering…** endringene; **Sladd** låser sladdingen.
 - Figurer som bare delvis ligger i et område, blir stående under den svarte
   boksen. Tekst som er tegnet som streker (vanlig i CAD-eksport), er figurer:
   merk hele teksten, så fjernes den. Bokmerker og filnavn endres ikke.
