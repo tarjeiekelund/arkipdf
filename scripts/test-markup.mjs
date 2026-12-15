@@ -2,7 +2,7 @@
 import { PDFDocument, PDFName, StandardFonts } from "pdf-lib";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import assert from "node:assert/strict";
-import { cloudCurves, displayAxes, displayRect, flattenSignatures, makeSignatureImage, readMarkups, rectAround, signatureAlpha, textCorners, toTextLocal, writeMarkups } from "../src/markup-pdf.ts";
+import { cloudCurves, displayAxes, displayRect, flattenSignatures, inQuads, makeSignatureImage, markLine, quadsOf, readMarkups, rectAround, rectQuad, signatureAlpha, textCorners, toTextLocal, writeMarkups } from "../src/markup-pdf.ts";
 import { readMeasureData, writeMeasurements } from "../src/measure-pdf.ts";
 
 // Skyen: sammenhengende kurver, rundt hele rektangelet, buet utover.
@@ -130,6 +130,60 @@ for (const rot of [0, 90, 180, 270]) {
   const fdoc = await PDFDocument.load(flat.bytes);
   const xo = fdoc.getPage(0).node.Resources().lookup(PDFName.of("XObject"));
   assert.ok(xo.keys().some((k) => k.toString().startsWith("/ArkiSig")), "signaturen tegnes fra sidens innhold");
+}
+
+// Gulmerking, understreking og gjennomstreking: Highlight, Underline og StrikeOut med QuadPoints.
+{
+  // To linjer tekst på side 1: øvre venstre, øvre høyre, nedre venstre, nedre høyre.
+  const two = [[50, 540], [200, 540], [50, 525], [200, 525], [50, 520], [150, 520], [50, 505], [150, 505]];
+  const marks = [
+    { page: 0, kind: "highlight", points: two, color: "yellow", u, text: "Endret vegg og dør" },
+    { page: 0, kind: "underline", points: two.slice(0, 4), color: "red", u, text: "Endret vegg" },
+    { page: 1, kind: "strike", points: rectQuad([100, 100], [200, 120], 90), color: "blue", u },
+    { page: 1, kind: "highlight", points: rectQuad([300, 300], [400, 350], 90), color: "pink", u },
+  ];
+  const withMarks = await writeMarkups(base, [...items, ...marks]);
+  const read = await readMarkups(withMarks);
+  assert.deepEqual(read.filter((m) => m.kind === "highlight" || m.kind === "underline" || m.kind === "strike"), marks.map((m) => ({ ...m, text: m.text, rot: 0 })));
+
+  const mpdf = await getDocument({ data: withMarks.slice() }).promise;
+  const p1 = await (await mpdf.getPage(1)).getAnnotations();
+  const hl = p1.find((a) => a.subtype === "Highlight");
+  assert.ok(hl, "gulmerking som Highlight");
+  assert.equal(hl.contentsObj?.str ?? hl.contents, "Endret vegg og dør");
+  assert.equal(hl.quadPoints.length, 2 * 8, "én firkant per linje");
+  assert.ok(p1.some((a) => a.subtype === "Underline"));
+  const p2 = await (await mpdf.getPage(2)).getAnnotations();
+  assert.ok(p2.some((a) => a.subtype === "StrikeOut"));
+  // Utseendet blander fargen med teksten (Multiply), så teksten er like mørk.
+  const hdoc = await PDFDocument.load(withMarks);
+  const annots = hdoc.getPage(0).node.Annots();
+  const hlDict = annots.asArray().map((r) => hdoc.context.lookup(r)).find((d) => d.get(PDFName.of("Subtype"))?.toString() === "/Highlight");
+  const ap = hdoc.context.lookup(hlDict.lookup(PDFName.of("AP")).get(PDFName.of("N")));
+  assert.equal(ap.dict.lookup(PDFName.of("Resources")).lookup(PDFName.of("ExtGState")).lookup(PDFName.of("GSMul")).get(PDFName.of("BM")).toString(), "/Multiply");
+  // Firkantene ligger innenfor Rect (ellers ignorerer andre programmer dem).
+  const rect = hlDict.lookup(PDFName.of("Rect")).asArray().map((n) => n.asNumber());
+  for (const [x, y] of two) assert.ok(x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3]);
+
+  // Lagres på nytt: erstattes, ikke dobbelt.
+  const again2 = await writeMarkups(withMarks, read);
+  assert.equal((await readMarkups(again2)).length, read.length);
+
+  // Geometri: firkanter, treff og streken i riktig høyde.
+  assert.equal(quadsOf(two).length, 2);
+  assert.ok(inQuads(two, [100, 530]));
+  assert.ok(!inQuads(two, [175, 510]), "andre linje er kortere");
+  const under = markLine(quadsOf(two)[0], "underline");
+  const strike = markLine(quadsOf(two)[0], "strike");
+  assert.ok(under.a[1] < strike.a[1] && under.a[1] > 525 && strike.a[1] < 540);
+  assert.deepEqual([under.a[0], under.b[0]], [50, 200]);
+  // Feltet a–b blir en firkant som står rett slik siden vises.
+  for (const rot of [0, 90, 180, 270]) {
+    const q = rectQuad([10, 20], [110, 60], rot);
+    const { ex, ey } = displayAxes(rot);
+    const dot = (p, d) => p[0] * d[0] + p[1] * d[1];
+    assert.ok(dot(q[1], ex) > dot(q[0], ex) && dot(q[2], ey) > dot(q[0], ey), `firkanten følger visningen (${rot}°)`);
+  }
 }
 
 console.log("markup: OK");

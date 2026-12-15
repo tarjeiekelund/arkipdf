@@ -25,6 +25,7 @@ Appen het tidligere Blad. Mål som er lagret i PDF-er med Blad, leses som før.
 | Søke i teksten | **Ctrl+F**. Treffene markeres i dokumentet. Enter/F3 går til neste, Shift+Enter/Shift+F3 til forrige |
 | Skrive ut | **Ctrl+P**. Se [Utskrift](#utskrift) |
 | Markere med sky, pil og tekst | **K**. Se [Markering](#markering) |
+| Gulmerke, understreke og streke gjennom tekst | Merk teksten, og velg farge eller strek i knappene som dukker opp ved teksten. Eller bruk verktøyene i **Merk**. Se [Gulmerking](#gulmerking-understreking-og-gjennomstreking) |
 | Signere | Knappen **Signer**. Tegn signaturen eller hent den fra et bilde, og klikk der den skal stå. Se [Signatur](#signatur) |
 | Redigere tekst | **E** (knappen **Rediger**). Se [Redigere tekst](#redigere-tekst) |
 | Sladde | Knappen **Sladd**. Innholdet fjernes fra fila for godt. Se [Sladding](#sladding) |
@@ -115,9 +116,13 @@ Trykk **K** (eller knappen **Merk**) for å markere på tegningen.
 | **Sky** (S) | Dra opp en revisjonssky rundt det som er endret |
 | **Pil** (P) | Dra fra der pila starter til det den peker på |
 | **Tekst** (T) | Klikk der teksten skal stå, og skriv. Enter er ferdig, Shift+Enter gir ny linje, Esc avbryter |
+| **Gulmerk** (G) | Merk teksten som skal gulmerkes. Dra over et område uten tekst for å gulmerke et felt (f.eks. på en skannet tegning) |
+| **Understrek** (U) | Merk teksten som skal understrekes |
+| **Gjennomstrek** (X) | Merk teksten det skal strekes gjennom |
 
-- Velg farge (rød, blå eller svart) før du tegner. Er en markering valgt,
-  får den fargen du klikker.
+- Velg farge (rød, blå eller svart) før du tegner. Gulmerking har egne, lyse
+  farger: gul, grønn, rosa og lyseblå. Er en markering valgt, får den fargen
+  du klikker.
 - **Endre:** klikk en markering for å velge den. Dra for å flytte, og dra i
   punktene for å endre størrelsen på skyen eller retningen på pila.
   Dobbeltklikk (eller Enter) på en tekst for å endre den. Delete sletter, og
@@ -134,6 +139,24 @@ Trykk **K** (eller knappen **Merk**) for å markere på tegningen.
 - Kommentarer laget i andre programmer vises i ArkiPDF, men kan ikke endres
   her.
 - Ulagrede mål og markeringer kommer med på utskrift og i presentasjonen.
+
+#### Gulmerking, understreking og gjennomstreking
+
+- **Uten å åpne Merk:** merk teksten som vanlig. Ved teksten dukker det opp
+  knapper: de fire fargene gulmerker, og så kommer **understrek**,
+  **gjennomstrek** (i fargen som er valgt i Merk, rød fra start) og **kopier**.
+  Ctrl+Z angrer.
+- **I Merk:** velg Gulmerk (G), Understrek (U) eller Gjennomstrek (X), og merk
+  teksten. Den markeres når du slipper musa. Dobbeltklikk markerer ett ord.
+- Markeringen følger tekstlinjene, også over flere linjer og på loddrett tekst.
+- Merker du samme tekst på nytt, erstattes den gamle markeringen av samme
+  slag, så du kan bytte farge på den måten. Du kan også klikke markeringen og
+  velge en annen farge. Delete sletter.
+- Lagres som vanlige PDF-kommentarer (utheving, understreking og
+  gjennomstreking) med teksten som innhold. Andre PDF-lesere viser dem i
+  kommentarlista.
+- Det må finnes tekst i PDF-en. På skannede ark uten tekst kan du gulmerke et
+  felt i stedet.
 - Er PDF-en signert digitalt, spør ArkiPDF før den lagres over: mål,
   markeringer og sideendringer gjør signaturen ugyldig. Bruk «Lagre som…» for
   å beholde originalen. (Utfylte skjemafelt lagres som et tillegg og beholder
