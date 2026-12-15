@@ -9,6 +9,7 @@
 // den var. Den nye teksten tegnes på samme sted, i samme størrelse, farge og
 // retning, med samme font når den finnes i Windows.
 import fontkit from "@pdf-lib/fontkit";
+import { Encodings, Font, FontNames, type EncodingType } from "@pdf-lib/standard-fonts";
 import {
   PDFArray,
   PDFDict,
@@ -276,8 +277,67 @@ export function fontInfo(dict: PDFDict): FontInfo {
   // Type3 måles i sitt eget glyfrom (FontMatrix), andre fonter i tusendeler.
   const fm = dict.lookupMaybe(N("FontMatrix"), PDFArray);
   const scale = sub === "/Type3" && fm ? num(fm.lookup(0)) : 0.001;
-  const fallback = widths.length ? missing : 550; // Standardfonter uten /Widths: omtrent en halv em.
-  return { baseFont, twoByte: false, width: (c) => (widths[c - first] ?? fallback) * scale };
+  if (!widths.length && sub !== "/Type3") {
+    // Standardfonter (Helvetica, Times, Courier …) er ofte ikke bygd inn og har ingen
+    // /Widths: bruk de ekte breddene, ellers havner tegnene feil ved sladding og redigering.
+    const std = standardWidths(baseFont, dict);
+    return { baseFont, twoByte: false, width: (c) => (std(c) ?? 550) / 1000 };
+  }
+  return { baseFont, twoByte: false, width: (c) => (widths[c - first] ?? missing) * scale };
+}
+
+const standardFonts = new Map<FontNames, Font>();
+const encodingNames = new Map<EncodingType, Map<number, string>>();
+
+/** Standardfonten som har samme mål som fonten (Arial og Helvetica har like bredder, osv.). */
+function standardFontFor(baseFont: string): FontNames {
+  const b = baseFont.replace(/^[A-Z]{6}\+/, "").toLowerCase();
+  if (b.includes("symbol")) return FontNames.Symbol;
+  if (b.includes("zapf") || b.includes("dingbat")) return FontNames.ZapfDingbats;
+  const bold = /bold|black|heavy|semibold|demi/.test(b);
+  const italic = /italic|oblique|kursiv/.test(b);
+  if (/courier|mono/.test(b)) return bold ? (italic ? FontNames.CourierBoldOblique : FontNames.CourierBold) : italic ? FontNames.CourierOblique : FontNames.Courier;
+  if (/times|roman|serif|georgia|garamond|minion/.test(b) && !b.includes("sans")) {
+    return bold ? (italic ? FontNames.TimesRomanBoldItalic : FontNames.TimesRomanBold) : italic ? FontNames.TimesRomanItalic : FontNames.TimesRoman;
+  }
+  return bold ? (italic ? FontNames.HelveticaBoldOblique : FontNames.HelveticaBold) : italic ? FontNames.HelveticaOblique : FontNames.Helvetica;
+}
+
+/** Tegnkode → glyfnavn i en koding. */
+function codeNames(enc: EncodingType): Map<number, string> {
+  let m = encodingNames.get(enc);
+  if (!m) {
+    m = new Map();
+    for (const cp of enc.supportedCodePoints) {
+      const { code, name } = enc.encodeUnicodeCodePoint(cp);
+      if (!m.has(code)) m.set(code, name);
+    }
+    encodingNames.set(enc, m);
+  }
+  return m;
+}
+
+/** Bredden (tusendeler av em) til hver tegnkode i en standardfont uten /Widths. */
+function standardWidths(baseFont: string, dict: PDFDict): (code: number) => number | undefined {
+  const name = standardFontFor(baseFont);
+  let font = standardFonts.get(name);
+  if (!font) standardFonts.set(name, (font = Font.load(name)));
+  const base = name === FontNames.Symbol ? Encodings.Symbol : name === FontNames.ZapfDingbats ? Encodings.ZapfDingbats : Encodings.WinAnsi;
+  const names = new Map(codeNames(base));
+  // Egne glyfnavn for enkelte koder (/Encoding << /Differences [kode /navn /navn …] >>).
+  const enc = dict.lookup(N("Encoding"));
+  const diffs = enc instanceof PDFDict ? enc.lookupMaybe(N("Differences"), PDFArray) : undefined;
+  let code = 0;
+  for (const v of diffs?.asArray() ?? []) {
+    const x = dict.context.lookup(v);
+    if (x instanceof PDFNumber) code = x.asNumber();
+    else if (x instanceof PDFName) names.set(code++, x.decodeText());
+  }
+  return (c) => {
+    const glyph = names.get(c);
+    const w = glyph ? font!.getWidthOfGlyph(glyph) : undefined;
+    return typeof w === "number" ? w : undefined;
+  };
 }
 
 // ---------- Tolking ----------
