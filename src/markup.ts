@@ -1,20 +1,32 @@
-// Markering (K): revisjonssky, pil og tekst på tegningene, og signatur.
+// Markering (K): revisjonssky, pil og tekst på tegningene, signatur, og
+// gulmerking, understreking og gjennomstreking av tekst.
 //
 // Punktene lagres i PDF-koordinater, så markeringene ligger fast på tegningen
 // uansett zoom og rotasjon. Størrelsen (strek, buer, skrift) følger arket, så
 // en markering ser lik ut på A4 og A1 når arket vises helt. Signaturen har
 // derimot en vanlig håndskriftstørrelse. Lagres som vanlige PDF-kommentarer
 // (se markup-pdf.ts).
+//
+// Tekst markeres slik man merker tekst ellers (tekstlaget fra pdf.js), enten med
+// verktøyene i Merk eller med knappene som dukker opp ved teksten man har merket.
 import { distance, type Pt } from "./measure-math";
 import {
   COLORS,
+  HIGHLIGHT_COLORS,
+  INK_COLORS,
+  TEXT_MARK_NAMES,
   arrowGeometry,
   cloudBulge,
   cloudCurves,
   displayRect,
+  inQuads,
+  isTextMark,
   lineWidth,
+  markLine,
+  quadsOf,
   readMarkups,
   rectAround,
+  rectQuad,
   textCorners,
   textLayout,
   toTextLocal,
@@ -24,9 +36,10 @@ import {
   type SignatureImage,
   type StoredMarkup,
   type TextLayout,
+  type TextMarkKind,
 } from "./markup-pdf";
 import { editSignature, loadSignature, signatureUrl } from "./signature";
-import { button, h } from "./ui";
+import { button, h, icon, toast } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
 
 interface Item extends StoredMarkup {
@@ -69,13 +82,32 @@ interface Layer {
   el: HTMLDivElement;
   svg: SVGSVGElement;
   handles: HTMLDivElement;
+  /** Tekstmarkeringene, under teksten i blandingsmodus multiply (som en merkepenn). */
+  hlEl: HTMLDivElement;
+  hl: SVGSVGElement;
   geom: PageGeometry;
+}
+
+type ColorGroup = "markup" | "sign" | "highlight";
+const groupOf = (k: MarkupKind): ColorGroup => (k === "sign" ? "sign" : k === "highlight" ? "highlight" : "markup");
+const PALETTES: Record<ColorGroup, readonly MarkupColor[]> = { markup: INK_COLORS, sign: INK_COLORS, highlight: HIGHLIGHT_COLORS };
+const STORE_KEYS: Record<ColorGroup, string> = { markup: "markupColor", sign: "signColor", highlight: "highlightColor" };
+const DEFAULT_COLORS: Record<ColorGroup, MarkupColor> = { markup: "red", sign: "blue", highlight: "yellow" };
+
+/** En bit av merket tekst på skjermen, med tekstens retning (0, 90, 180 eller 270 grader). */
+interface Frag {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+  angle: number;
 }
 
 const SVG = "http://www.w3.org/2000/svg";
 const FONT = "Helvetica, Arial, sans-serif";
-const TOOL_NAMES: Record<MarkupKind, string> = { cloud: "Sky", arrow: "Pil", text: "Tekst", sign: "Signatur" };
-const TOOL_KEYS: Record<MarkupKind, string> = { cloud: "S", arrow: "P", text: "T", sign: "N" };
+const TOOL_NAMES: Record<MarkupKind, string> = { cloud: "Sky", arrow: "Pil", text: "Tekst", sign: "Signatur", highlight: "Gulmerk", underline: "Understrek", strike: "Gjennomstrek" };
+const TOOL_KEYS: Record<MarkupKind, string> = { cloud: "S", arrow: "P", text: "T", sign: "N", highlight: "G", underline: "U", strike: "X" };
+const MARK_VERBS: Record<TextMarkKind, string> = { highlight: "gulmerkes", underline: "understrekes", strike: "streke gjennom" };
 /** Signaturens bredde når den settes inn: 50 mm, som en vanlig håndskrevet signatur. */
 const SIGN_WIDTH = (50 / 25.4) * 72;
 
@@ -111,6 +143,11 @@ const store = {
   },
 };
 
+function storedColor(group: ColorGroup): MarkupColor {
+  const c = store.get(STORE_KEYS[group]) as MarkupColor | null;
+  return c && PALETTES[group].includes(c) ? c : DEFAULT_COLORS[group];
+}
+
 export class Markup {
   readonly bar: HTMLDivElement;
   /** Lista over markeringene (til høyre, som lista over mål). */
@@ -119,10 +156,11 @@ export class Markup {
   private count: HTMLSpanElement;
   active = false;
   private tool: MarkupKind = "cloud";
-  /** Fargen til markeringer, og blekkfargen til signaturer (huskes hver for seg). */
-  private colors: { markup: MarkupColor; sign: MarkupColor } = {
-    markup: (store.get("markupColor") as MarkupColor) in COLORS ? (store.get("markupColor") as MarkupColor) : "red",
-    sign: (store.get("signColor") as MarkupColor) in COLORS ? (store.get("signColor") as MarkupColor) : "blue",
+  /** Fargen til markeringer, blekkfargen til signaturer og fargen til gulmerking (huskes hver for seg). */
+  private colors: Record<ColorGroup, MarkupColor> = {
+    markup: storedColor("markup"),
+    sign: storedColor("sign"),
+    highlight: storedColor("highlight"),
   };
   private s: MarkupDoc = newMarkupDoc();
   private nextId = 1;
@@ -135,6 +173,12 @@ export class Markup {
   /** Trykk på tom flate med tekst- eller signaturverktøyet: settes inn når knappen slippes. */
   private pendingClick: { page: number; p: Pt; x: number; y: number } | null = null;
   private editor: { el: HTMLTextAreaElement; page: number; id: number | null; anchor: Pt; u: number; rot: number; done: boolean } | null = null;
+  /** Tekst som merkes med et tekstmarkeringsverktøy (musa er trykket ned på teksten). */
+  private textPress: { page: number; p: Pt; x: number; y: number } | null = null;
+  private lastMarked = 0;
+  /** Knappene ved merket tekst (utenfor Merk). */
+  private popup: HTMLDivElement;
+  private popupInk: HTMLButtonElement[] = [];
 
   private toolButtons: Record<MarkupKind, HTMLButtonElement>;
   private swatches: Record<MarkupColor, HTMLButtonElement>;
@@ -152,14 +196,22 @@ export class Markup {
   constructor(private readonly viewer: Viewer) {
     const toolBtn = (k: MarkupKind, iconName: string) =>
       button(TOOL_NAMES[k], iconName, () => this.setTool(k), { title: `${TOOL_NAMES[k]} (${TOOL_KEYS[k]})`, className: "ghost tool" });
-    this.toolButtons = { cloud: toolBtn("cloud", "cloud"), arrow: toolBtn("arrow", "arrow"), text: toolBtn("text", "text"), sign: toolBtn("sign", "sign") };
+    this.toolButtons = {
+      cloud: toolBtn("cloud", "cloud"),
+      arrow: toolBtn("arrow", "arrow"),
+      text: toolBtn("text", "text"),
+      sign: toolBtn("sign", "sign"),
+      highlight: toolBtn("highlight", "highlight"),
+      underline: toolBtn("underline", "underline"),
+      strike: toolBtn("strike", "strike"),
+    };
     const swatch = (c: MarkupColor) => {
       const b = h("button", { type: "button", class: "swatch", title: COLORS[c].name, "aria-label": COLORS[c].name });
       b.style.setProperty("--swatch", COLORS[c].css);
       b.addEventListener("click", () => this.setColor(c));
       return b;
     };
-    this.swatches = { red: swatch("red"), blue: swatch("blue"), black: swatch("black") };
+    this.swatches = Object.fromEntries((Object.keys(COLORS) as MarkupColor[]).map((c) => [c, swatch(c)])) as Record<MarkupColor, HTMLButtonElement>;
     this.hint = h("span", { class: "measure-hint muted" });
     this.saveBtn = button("Lagre", "save", () => void this.save(), { title: "Lagre markeringene i PDF-fila (Ctrl+S)", className: "save-btn" });
     this.changeSignBtn = button("Endre signatur…", null, () => void this.changeSignature(), { title: "Tegn signaturen på nytt, eller hent den fra et bilde", className: "ghost" });
@@ -173,7 +225,9 @@ export class Markup {
       h("strong", {}, "Merk"),
       h("span", { class: "tool-group" }, this.toolButtons.cloud, this.toolButtons.arrow, this.toolButtons.text, this.toolButtons.sign),
       h("span", { class: "sep" }),
-      h("span", { class: "swatches", role: "group", "aria-label": "Farge" }, this.swatches.red, this.swatches.blue, this.swatches.black),
+      h("span", { class: "tool-group" }, this.toolButtons.highlight, this.toolButtons.underline, this.toolButtons.strike),
+      h("span", { class: "sep" }),
+      h("span", { class: "swatches", role: "group", "aria-label": "Farge" }, ...Object.values(this.swatches)),
       this.changeSignBtn,
       h("span", { class: "spacer" }),
       this.hint,
@@ -195,6 +249,8 @@ export class Markup {
       this.list,
     );
     this.setupPointer();
+    this.popup = this.buildPopup();
+    this.setupSelectionPopup();
     const prev = viewer.onPageRendered;
     viewer.onPageRendered = (page, pageEl, geom) => {
       prev?.(page, pageEl, geom);
@@ -204,7 +260,7 @@ export class Markup {
   }
 
   private get color(): MarkupColor {
-    return this.tool === "sign" ? this.colors.sign : this.colors.markup;
+    return this.colors[groupOf(this.tool)];
   }
 
   /** Signaturverktøyet er valgt. */
@@ -273,7 +329,7 @@ export class Markup {
     this.closeEditor(true);
     this.cancelDrawing();
     this.active = false;
-    this.viewer.el.classList.remove("marking");
+    this.viewer.el.classList.remove("marking", "k-textmark");
     delete this.viewer.el.dataset.khover;
     this.viewer.tool = this.toolBefore;
     this.bar.hidden = true;
@@ -294,18 +350,30 @@ export class Markup {
   private setTool(k: MarkupKind): void {
     if (k === "sign" && !loadSignature()) return void this.useTool(k);
     this.cancelDrawing();
+    this.select(null);
     this.tool = k;
     for (const [key, b] of Object.entries(this.toolButtons)) b.classList.toggle("active", key === k);
     this.viewer.el.dataset.ktool = k;
+    this.viewer.el.classList.toggle("k-textmark", isTextMark(k));
+    if (!isTextMark(k)) window.getSelection()?.removeAllRanges();
     this.showColor();
     this.refreshBar();
     this.onChange();
   }
 
+  /** Fargegruppen fargevalget gjelder: valgt markering, ellers verktøyet. */
+  private get colorGroup(): ColorGroup {
+    return groupOf(this.selectedItem()?.kind ?? this.tool);
+  }
+
   private showColor(): void {
+    const group = this.colorGroup;
+    const sel = this.selectedItem();
+    const current = sel?.color ?? this.colors[group];
     for (const [key, b] of Object.entries(this.swatches)) {
-      b.classList.toggle("active", key === this.color);
-      b.setAttribute("aria-pressed", String(key === this.color));
+      b.hidden = !PALETTES[group].includes(key as MarkupColor);
+      b.classList.toggle("active", key === current);
+      b.setAttribute("aria-pressed", String(key === current));
     }
   }
 
@@ -319,10 +387,10 @@ export class Markup {
   }
 
   private setColor(c: MarkupColor): void {
-    if (this.tool === "sign") this.colors.sign = c;
-    else this.colors.markup = c;
-    store.set(this.tool === "sign" ? "signColor" : "markupColor", c);
-    this.showColor();
+    const group = this.colorGroup;
+    if (!PALETTES[group].includes(c)) return;
+    this.colors[group] = c;
+    store.set(STORE_KEYS[group], c);
     // Valgt markering får fargen også.
     const m = this.selectedItem();
     if (m && m.color !== c) {
@@ -331,6 +399,7 @@ export class Markup {
       this.redraw(m.page);
       this.markDirty();
     }
+    this.showColor();
     if (this.editor) this.editor.el.style.color = COLORS[c].css;
   }
 
@@ -348,6 +417,14 @@ export class Markup {
   private remember(): void {
     this.s.history.push(clone(this.s.items));
     if (this.s.history.length > 100) this.s.history.shift();
+  }
+
+  /** Angrer siste endring av markeringene, også utenfor Merk (f.eks. gulmerking fra knappene ved teksten). */
+  undoLast(): boolean {
+    if (!this.s.history.length) return false;
+    this.closeEditor(true);
+    this.undo();
+    return true;
   }
 
   private undo(): void {
@@ -379,16 +456,21 @@ export class Markup {
     if (this.editor) t = "Skriv teksten · Enter er ferdig · Shift+Enter gir ny linje · Esc avbryter";
     else if (sel) {
       t =
-        sel.kind === "text"
+        isTextMark(sel.kind)
+          ? "Klikk en farge for å endre den · Delete sletter"
+          : sel.kind === "text"
           ? "Dra for å flytte · dobbeltklikk endrer teksten · Delete sletter"
           : sel.kind === "sign"
             ? "Dra for å flytte · dra i hjørnene for å endre størrelsen · Delete sletter"
             : "Dra for å flytte · dra i punktene for å endre · Delete sletter";
     } else if (this.tool === "sign") t = "Klikk der signaturen skal stå";
     else if (this.tool === "text") t = "Klikk der teksten skal stå";
+    else if (this.tool === "highlight") t = "Merk teksten som skal gulmerkes · dra over et område uten tekst for å gulmerke et felt";
+    else if (isTextMark(this.tool)) t = `Merk teksten som skal ${MARK_VERBS[this.tool]}`;
     else t = this.tool === "cloud" ? "Dra opp skyen rundt det som er endret" : "Dra fra der pila starter til det den peker på";
     this.hint.textContent = t;
     this.hint.title = t;
+    this.showColor();
     this.refreshPanel();
   }
 
@@ -399,14 +481,16 @@ export class Markup {
     if (this.panel.hidden) return;
     this.list.replaceChildren(
       ...items.map((m, i) => {
-        const what = m.kind === "text" ? `«${(m.text ?? "").split(/\r?\n/)[0].slice(0, 40)}»` : TOOL_NAMES[m.kind];
+        const quote = (s: string) => `«${s.split(/\r?\n/)[0].slice(0, 40)}${s.length > 40 ? "…" : ""}»`;
+        const what = m.kind === "text" ? quote(m.text ?? "") : isTextMark(m.kind) && m.text ? quote(m.text) : isTextMark(m.kind) ? TEXT_MARK_NAMES[m.kind] : TOOL_NAMES[m.kind];
+        const kindLabel = m.kind === "text" ? "Tekst · " : isTextMark(m.kind) && m.text ? `${TEXT_MARK_NAMES[m.kind]} · ` : "";
         const dot = h("span", { class: "markup-dot" });
         dot.style.background = COLORS[m.color].css;
         const row = h(
           "li",
           { class: m.id === this.s.selected ? "selected" : "" },
           h("span", { class: "measure-nr" }, String(i + 1)),
-          h("span", { class: "measure-desc" }, h("span", { class: "measure-value" }, dot, what), h("span", { class: "muted" }, `${m.kind === "text" ? "Tekst · " : ""}side ${m.page + 1}`)),
+          h("span", { class: "measure-desc" }, h("span", { class: "measure-value" }, dot, what), h("span", { class: "muted" }, `${kindLabel}side ${m.page + 1}`)),
           button("", "close", () => this.remove(m.id), { title: "Fjern", className: "ghost" }),
         );
         row.addEventListener("click", (e) => {
@@ -466,6 +550,9 @@ export class Markup {
     else if (!ctrl && !e.altKey && k.toLowerCase() === "p") this.setTool("arrow");
     else if (!ctrl && !e.altKey && k.toLowerCase() === "t") this.setTool("text");
     else if (!ctrl && !e.altKey && k.toLowerCase() === "n") void this.useTool("sign");
+    else if (!ctrl && !e.altKey && k.toLowerCase() === "g") this.setTool("highlight");
+    else if (!ctrl && !e.altKey && k.toLowerCase() === "u") this.setTool("underline");
+    else if (!ctrl && !e.altKey && k.toLowerCase() === "x") this.setTool("strike");
     else if (k === "Enter" && this.selectedItem()?.kind === "text") this.editText(this.selectedItem()!);
     else return false;
     return true;
@@ -479,7 +566,9 @@ export class Markup {
       if (!this.active || e.button !== 0 || this.viewer.panKeyHeld || this.viewer.tool === "hand") return;
       if ((e.target as HTMLElement).closest(".markup-editor")) return;
       if (!(e.target as HTMLElement).closest(".page")) return;
-      e.preventDefault();
+      // Tekstmarkering på tekst: la nettleseren merke teksten (se pointerup).
+      const onText = isTextMark(this.tool) && !this.editor && !!(e.target as HTMLElement).closest(".textLayer span");
+      if (!onText) e.preventDefault();
       if (this.editor) {
         // Klikk utenfor teksten som skrives: den er ferdig.
         this.closeEditor(true);
@@ -488,17 +577,29 @@ export class Markup {
       el.focus({ preventScroll: true });
       const hit = this.hitPage(e);
       if (!hit) return;
-      const target = this.hitTest(hit.page, hit.p);
+      // Trykk på teksten: tekstmarkeringene under velges først når knappen slippes uten å dra.
+      const target = this.hitTest(hit.page, hit.p, !onText);
       if (target) {
         const m = this.s.items.find((x) => x.id === target.id)!;
         this.select(target.id);
+        if (isTextMark(m.kind)) return;
         this.grab = { id: m.id, page: m.page, node: target.node, from: hit.p, points: m.points.map((p) => [p[0], p[1]] as Pt), x: e.clientX, y: e.clientY, moved: false };
         el.setPointerCapture(e.pointerId);
         return;
       }
       this.select(null);
+      if (onText) {
+        this.textPress = { page: hit.page, p: hit.p, x: e.clientX, y: e.clientY };
+        return;
+      }
       if (this.tool === "text" || this.tool === "sign") {
         this.pendingClick = { page: hit.page, p: hit.p, x: e.clientX, y: e.clientY };
+        return;
+      }
+      // Understreking og gjennomstreking trenger tekst; gulmerking kan også dekke et felt.
+      if (isTextMark(this.tool) && this.tool !== "highlight") {
+        window.getSelection()?.removeAllRanges();
+        this.hint.textContent = `Dra over teksten som skal ${MARK_VERBS[this.tool]}`;
         return;
       }
       this.drawing = { page: hit.page, a: hit.p, b: hit.p, x: e.clientX, y: e.clientY };
@@ -525,15 +626,34 @@ export class Markup {
       const g = this.grab;
       const d = this.drawing;
       const pt = this.pendingClick;
+      const tp = this.textPress;
       this.grab = null;
       this.drawing = null;
       this.pendingClick = null;
+      this.textPress = null;
+      if (tp) {
+        // Utvalget er ferdig når musa slippes (også ved dobbeltklikk på et ord).
+        setTimeout(() => {
+          if (!this.active || !isTextMark(this.tool)) return;
+          if (this.markSelection(this.tool, this.color)) return;
+          // Et klikk velger markeringen under, men ikke rett etter at noe ble markert (dobbeltklikk på et ord).
+          if (Math.hypot(e.clientX - tp.x, e.clientY - tp.y) <= 5 && performance.now() - this.lastMarked > 500) {
+            const t = this.hitTest(tp.page, tp.p);
+            this.select(t?.id ?? null);
+          }
+        });
+      }
       el.classList.remove("k-dragging");
       if (g?.moved) this.markDirty();
       if (d) {
         this.drawPreview(d.page);
-        if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) this.add({ page: d.page, kind: this.tool, points: [d.a, d.b] });
-        else this.hint.textContent = this.tool === "cloud" ? "Hold inne og dra for å tegne skyen" : "Hold inne og dra for å tegne pila";
+        if (isTextMark(this.tool)) window.getSelection()?.removeAllRanges();
+        if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) {
+          if (this.tool === "highlight") {
+            const layer = this.layers.get(d.page);
+            if (layer) this.addTextMark(d.page, "highlight", this.color, rectQuad(d.a, d.b, this.pageRotation(layer)));
+          } else this.add({ page: d.page, kind: this.tool, points: [d.a, d.b] });
+        } else this.hint.textContent = this.tool === "cloud" ? "Hold inne og dra for å tegne skyen" : this.tool === "highlight" ? "Merk teksten, eller dra over feltet som skal gulmerkes" : "Hold inne og dra for å tegne pila";
       }
       if (pt && Math.hypot(e.clientX - pt.x, e.clientY - pt.y) <= 5) {
         if (this.tool === "sign") this.placeSignature(pt.page, pt.p);
@@ -541,6 +661,7 @@ export class Markup {
       }
     });
     el.addEventListener("pointercancel", () => {
+      this.textPress = null;
       if (this.grab?.moved) this.markDirty();
       this.cancelDrawing();
     });
@@ -562,6 +683,7 @@ export class Markup {
     const d = this.drawing;
     this.drawing = null;
     this.pendingClick = null;
+    this.textPress = null;
     this.grab = null;
     this.viewer.el.classList.remove("k-dragging");
     if (g?.moved) {
@@ -587,10 +709,10 @@ export class Markup {
     if (item) this.select(item.id);
   }
 
-  private add(m: Omit<StoredMarkup, "color" | "u">): Item | null {
+  private add(m: Omit<StoredMarkup, "color" | "u">, color = this.color): Item | null {
     const layer = this.layers.get(m.page);
     if (!layer) return null;
-    const item: Item = { ...m, id: this.nextId++, color: this.color, u: Math.hypot(layer.geom.width, layer.geom.height) / 1000 };
+    const item: Item = { ...m, id: this.nextId++, color, u: Math.hypot(layer.geom.width, layer.geom.height) / 1000 };
     this.remember();
     this.s.items.push(item);
     // Ikke valgt: da gjelder fargevalget neste markering, ikke den som nettopp ble tegnet.
@@ -642,7 +764,7 @@ export class Markup {
   }
 
   /** Hva et trykk treffer: et håndtak på valgt markering, eller en markering. Øverste først. */
-  private hitTest(page: number, p: Pt): { id: number; node: number | null } | null {
+  private hitTest(page: number, p: Pt, textMarks = true): { id: number; node: number | null } | null {
     const ppp = this.pointsPerPixel(page);
     const sel = this.selectedItem();
     if (sel && sel.page === page) {
@@ -652,7 +774,7 @@ export class Markup {
     }
     for (let i = this.s.items.length - 1; i >= 0; i--) {
       const m = this.s.items[i];
-      if (m.page !== page) continue;
+      if (m.page !== page || isTextMark(m.kind)) continue;
       if (m.kind === "text") {
         const L = this.layout(m);
         const [x, y] = toTextLocal(p, m.points[0], m.rot);
@@ -674,6 +796,13 @@ export class Markup {
         const edge = Math.min(Math.abs(p[0] - x0), Math.abs(p[0] - x1), Math.abs(p[1] - y0), Math.abs(p[1] - y1));
         const near = p[0] >= x0 - bulge - ppp * 6 && p[0] <= x1 + bulge + ppp * 6 && p[1] >= y0 - bulge - ppp * 6 && p[1] <= y1 + bulge + ppp * 6;
         if (near && edge <= bulge + ppp * 6) return { id: m.id, node: null };
+      }
+    }
+    // Tekstmarkeringene ligger under de andre markeringene.
+    if (textMarks) {
+      for (let i = this.s.items.length - 1; i >= 0; i--) {
+        const m = this.s.items[i];
+        if (m.page === page && isTextMark(m.kind) && inQuads(m.points, p, ppp * 2)) return { id: m.id, node: null };
       }
     }
     return null;
@@ -743,6 +872,198 @@ export class Markup {
   /** Sidens egen rotasjon (/Rotate), uten visningens ekstra rotasjon. */
   private pageRotation(layer: Layer): number {
     return (((layer.geom.rotation - this.viewer.rotation) % 360) + 360) % 360;
+  }
+
+  // ---------- Tekstmarkering ----------
+
+  /**
+   * Legger til en tekstmarkering. Markeringer av samme slag som dekkes helt av den nye
+   * (f.eks. samme tekst merket på nytt i en annen farge), erstattes.
+   */
+  private addTextMark(page: number, kind: TextMarkKind, color: MarkupColor, points: Pt[], text?: string): Item | null {
+    const layer = this.layers.get(page);
+    if (!layer || !points.length) return null;
+    const boxes = quadsOf(points).map((q) => {
+      const xs = q.map((c) => c[0]);
+      const ys = q.map((c) => c[1]);
+      return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    });
+    const tol = 1;
+    const covered = (m: Item) =>
+      m.page === page &&
+      m.kind === kind &&
+      quadsOf(m.points).every((q) => q.every((c) => boxes.some((b) => c[0] >= b[0] - tol && c[0] <= b[2] + tol && c[1] >= b[1] - tol && c[1] <= b[3] + tol)));
+    const item: Item = { id: this.nextId++, page, kind, points, color, u: Math.hypot(layer.geom.width, layer.geom.height) / 1000, text: text || undefined };
+    this.remember();
+    this.s.items = [...this.s.items.filter((m) => !covered(m)), item];
+    if (!this.s.items.some((m) => m.id === this.s.selected)) this.s.selected = null;
+    this.redraw(page);
+    this.markDirty();
+    return item;
+  }
+
+  /** Markerer teksten som er merket i dokumentet. Gir false når ingen tekst er merket. */
+  private markSelection(kind: TextMarkKind, color: MarkupColor): boolean {
+    const marks = this.selectionMarks();
+    if (!marks.length) return false;
+    for (const m of marks) this.addTextMark(m.page, kind, color, m.points, m.text);
+    window.getSelection()?.removeAllRanges();
+    this.lastMarked = performance.now();
+    return true;
+  }
+
+  /** Den merkede teksten i dokumentet: firkanter (én per linje) og tekst, per side. */
+  private selectionMarks(): Array<{ page: number; points: Pt[]; text: string }> {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return [];
+    const pages = new Map<number, { frags: Frag[]; parts: string[]; span: Element | null }>();
+    for (let r = 0; r < sel.rangeCount; r++) {
+      const range = sel.getRangeAt(r);
+      const root = range.commonAncestorContainer;
+      const walker = document.createTreeWalker(root.nodeType === Node.TEXT_NODE ? root.parentNode ?? root : root, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!range.intersectsNode(n)) continue;
+        const span = n.parentElement;
+        const tl = span?.closest(".textLayer");
+        if (!span || !tl || !this.viewer.el.contains(tl)) continue;
+        const page = Number((tl.closest(".page") as HTMLElement | null)?.dataset.index);
+        if (!Number.isInteger(page) || !this.layers.has(page)) continue;
+        const len = n.textContent?.length ?? 0;
+        const start = n === range.startContainer ? range.startOffset : 0;
+        const end = n === range.endContainer ? range.endOffset : len;
+        if (end <= start) continue;
+        const sub = document.createRange();
+        sub.setStart(n, start);
+        sub.setEnd(n, end);
+        let entry = pages.get(page);
+        if (!entry) pages.set(page, (entry = { frags: [], parts: [], span: null }));
+        const angle = textAngle(span, tl);
+        for (const c of sub.getClientRects()) {
+          if (c.width >= 0.5 && c.height >= 0.5) entry.frags.push({ l: c.left, t: c.top, r: c.right, b: c.bottom, angle });
+        }
+        const piece = (n.textContent ?? "").slice(start, end);
+        // Nye tekstbiter (span) er som regel et nytt ord eller en ny linje.
+        entry.parts.push(entry.span && entry.span !== span ? ` ${piece}` : piece);
+        entry.span = span;
+      }
+    }
+    const out: Array<{ page: number; points: Pt[]; text: string }> = [];
+    for (const [page, { frags, parts }] of pages) {
+      const layer = this.layers.get(page)!;
+      const box = layer.el.isConnected ? layer.el.getBoundingClientRect() : null;
+      if (!box || !box.width || !box.height) continue;
+      const g = layer.geom;
+      const toPdf = (x: number, y: number): Pt => {
+        const [px, py] = g.convertToPdfPoint(((x - box.left) / box.width) * g.width, ((y - box.top) / box.height) * g.height) as number[];
+        return [Math.round(px * 100) / 100, Math.round(py * 100) / 100];
+      };
+      const points: Pt[] = [];
+      for (const f of mergeFrags(frags)) {
+        // Hjørnene slik teksten leses: øvre venstre, øvre høyre, nedre venstre, nedre høyre.
+        const corners: Record<number, [number, number][]> = {
+          0: [[f.l, f.t], [f.r, f.t], [f.l, f.b], [f.r, f.b]],
+          90: [[f.r, f.t], [f.r, f.b], [f.l, f.t], [f.l, f.b]],
+          180: [[f.r, f.b], [f.l, f.b], [f.r, f.t], [f.l, f.t]],
+          270: [[f.l, f.b], [f.l, f.t], [f.r, f.b], [f.r, f.t]],
+        };
+        for (const [x, y] of corners[f.angle]) points.push(toPdf(x, y));
+      }
+      if (points.length) out.push({ page, points, text: parts.join("").replace(/\s+/g, " ").trim() });
+    }
+    return out;
+  }
+
+  /** Knappene som dukker opp ved merket tekst når Merk ikke er åpen. */
+  private buildPopup(): HTMLDivElement {
+    const keep = <T extends HTMLElement>(b: T): T => {
+      // Utvalget skal bli stående når knappen trykkes.
+      b.addEventListener("pointerdown", (e) => e.preventDefault());
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      return b;
+    };
+    const swatches = HIGHLIGHT_COLORS.map((c) => {
+      const b = h("button", { type: "button", class: "swatch", title: `Gulmerk (${COLORS[c].name.toLowerCase()})`, "aria-label": `Gulmerk med ${COLORS[c].name.toLowerCase()}` });
+      b.style.setProperty("--swatch", COLORS[c].css);
+      b.addEventListener("click", () => this.markFromPopup("highlight", c));
+      return keep(b);
+    });
+    const ink = (k: "underline" | "strike") => {
+      const b = h("button", { type: "button", class: "btn ghost", title: TOOL_NAMES[k], "aria-label": TOOL_NAMES[k], html: icon(k) });
+      b.addEventListener("click", () => this.markFromPopup(k, this.colors.markup));
+      return keep(b);
+    };
+    this.popupInk = [ink("underline"), ink("strike")];
+    const copy = keep(h("button", { type: "button", class: "btn ghost", title: "Kopier teksten", "aria-label": "Kopier teksten", html: icon("copy") }));
+    copy.addEventListener("click", () => void this.copySelection());
+    const el = h("div", { class: "text-popup", role: "toolbar", "aria-label": "Merket tekst", hidden: true }, ...swatches, h("span", { class: "sep" }), ...this.popupInk, copy);
+    document.body.append(el);
+    return el;
+  }
+
+  private setupSelectionPopup(): void {
+    const hide = () => {
+      this.popup.hidden = true;
+    };
+    this.viewer.el.addEventListener("pointerup", (e) => {
+      if (e.button === 0) setTimeout(() => this.showPopup());
+    });
+    this.viewer.el.addEventListener("keyup", (e) => {
+      if (e.shiftKey || e.key === "Shift") this.showPopup();
+    });
+    this.viewer.el.addEventListener("pointerdown", hide);
+    document.addEventListener("selectionchange", () => {
+      if (!this.popup.hidden && window.getSelection()?.isCollapsed !== false) hide();
+    });
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hide();
+    });
+  }
+
+  /** Viser knappene ved merket tekst (bare med vanlig utvalgsverktøy, utenfor Merk og de andre modusene). */
+  private showPopup(): void {
+    const v = this.viewer.el;
+    const busy = this.active || this.viewer.tool !== "select" || ["measuring", "redacting", "editing-text", "panning"].some((c) => v.classList.contains(c));
+    const sel = window.getSelection();
+    if (busy || !sel || sel.isCollapsed || !sel.rangeCount || !sel.toString().trim()) return void (this.popup.hidden = true);
+    const focus = sel.focusNode instanceof Element ? sel.focusNode : sel.focusNode?.parentElement;
+    if (!focus?.closest(".textLayer") || !v.contains(focus)) return void (this.popup.hidden = true);
+    const rects = [...sel.getRangeAt(sel.rangeCount - 1).getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+    if (!rects.length) return;
+    // Ved enden av utvalget (der musa ble sluppet), under teksten, eller over hvis det ikke er plass.
+    const backwards = sel.anchorNode && sel.focusNode && sel.anchorNode !== sel.focusNode ? !!(sel.anchorNode.compareDocumentPosition(sel.focusNode) & Node.DOCUMENT_POSITION_PRECEDING) : sel.anchorOffset > sel.focusOffset;
+    const at = backwards ? rects[0] : rects[rects.length - 1];
+    for (const b of this.popupInk) b.style.color = COLORS[this.colors.markup].css;
+    this.popup.hidden = false;
+    const pw = this.popup.offsetWidth;
+    const ph = this.popup.offsetHeight;
+    const vb = v.getBoundingClientRect();
+    const x = Math.min(Math.max((backwards ? at.left : at.right) - pw / 2, vb.left + 4), vb.right - pw - 4);
+    let y = at.bottom + 8;
+    if (y + ph > vb.bottom - 4) y = at.top - ph - 8;
+    this.popup.style.left = `${Math.round(x)}px`;
+    this.popup.style.top = `${Math.round(Math.max(y, vb.top + 4))}px`;
+  }
+
+  private markFromPopup(kind: TextMarkKind, color: MarkupColor): void {
+    this.popup.hidden = true;
+    if (kind === "highlight") {
+      this.colors.highlight = color;
+      store.set(STORE_KEYS.highlight, color);
+    }
+    if (!this.markSelection(kind, color)) toast("Fant ingen tekst å markere her.");
+  }
+
+  private async copySelection(): Promise<void> {
+    const text = window.getSelection()?.toString() ?? "";
+    this.popup.hidden = true;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      document.execCommand("copy");
+    }
   }
 
   // ---------- Tekst ----------
@@ -841,11 +1162,16 @@ export class Markup {
       const handles = h("div", { class: "markup-handles" });
       const el = h("div", { class: "markupLayer" });
       el.append(svg, handles);
-      layer = { el, svg, handles, geom };
+      const hl = svgEl("svg", { preserveAspectRatio: "none" });
+      const hlEl = h("div", { class: "highlightLayer" });
+      hlEl.append(hl);
+      layer = { el, svg, handles, hl, hlEl, geom };
       this.layers.set(page, layer);
     }
     layer.geom = geom;
     layer.svg.setAttribute("viewBox", `0 0 ${geom.width} ${geom.height}`);
+    layer.hl.setAttribute("viewBox", `0 0 ${geom.width} ${geom.height}`);
+    pageEl.append(layer.hlEl);
     // Under målelaget, så måleetikettene ligger øverst.
     const measureLayer = pageEl.querySelector(".measureLayer");
     if (measureLayer) pageEl.insertBefore(layer.el, measureLayer);
@@ -865,12 +1191,18 @@ export class Markup {
     const layer = this.layers.get(page);
     if (!layer) return;
     const nodes: SVGElement[] = [];
+    const marks: SVGElement[] = [];
     const handles: HTMLElement[] = [];
     for (const m of this.s.items) {
       if (m.page !== page) continue;
       // Teksten som skrives om, vises i skrivefeltet.
       if (this.editor?.id === m.id) continue;
       const sel = m.id === this.s.selected;
+      if (isTextMark(m.kind)) {
+        marks.push(this.shape(layer, m, false));
+        if (sel) for (const q of quadsOf(m.points)) nodes.push(this.selectionBox(layer, [q[0], q[1], q[3], q[2]]));
+        continue;
+      }
       nodes.push(this.shape(layer, m, sel));
       if (sel) {
         for (const p of this.handlePoints(m)) {
@@ -884,6 +1216,7 @@ export class Markup {
     }
     const preview = svgEl("g", { class: "k-preview" });
     layer.svg.replaceChildren(...nodes, preview);
+    layer.hl.replaceChildren(...marks);
     layer.handles.replaceChildren(...handles);
     this.drawPreview(page);
   }
@@ -893,7 +1226,15 @@ export class Markup {
     const lw = lineWidth(m.u);
     const g = svgEl("g", { class: `k-shape ${m.kind}${selected ? " selected" : ""}` });
     const v = (p: Pt) => this.toView(layer, p).map((n) => n.toFixed(2)).join(" ");
-    if (m.kind === "sign") {
+    if (isTextMark(m.kind)) {
+      for (const q of quadsOf(m.points)) {
+        if (m.kind === "highlight") g.append(svgEl("path", { d: `M ${v(q[0])} L ${v(q[1])} L ${v(q[3])} L ${v(q[2])} Z`, fill: color }));
+        else {
+          const l = markLine(q, m.kind);
+          g.append(svgEl("path", { d: `M ${v(l.a)} L ${v(l.b)}`, stroke: color, "stroke-width": l.w, fill: "none" }));
+        }
+      }
+    } else if (m.kind === "sign") {
       const r = displayRect(m.points[0], m.points[1], m.rot);
       const [x, y] = this.toView(layer, r.topLeft);
       const rot = (layer.geom.rotation - (m.rot ?? 0) + 360) % 360;
@@ -960,6 +1301,12 @@ export class Markup {
       return;
     }
     const u = Math.hypot(layer.geom.width, layer.geom.height) / 1000;
+    if (this.tool === "highlight") {
+      const shape = this.shape(layer, { page, kind: "highlight", points: rectQuad(d.a, d.b, this.pageRotation(layer)), color: this.color, u }, false);
+      shape.setAttribute("opacity", "0.5");
+      g.replaceChildren(shape);
+      return;
+    }
     g.replaceChildren(this.shape(layer, { page, kind: this.tool, points: [d.a, d.b], color: this.color, u }, false));
   }
 }
@@ -970,4 +1317,42 @@ function segDist(p: Pt, a: Pt, b: Pt): number {
   const len2 = dx * dx + dy * dy;
   const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+/** Tekstens retning på skjermen (0, 90, 180 eller 270 grader med klokka). */
+function textAngle(span: Element, layer: Element): number {
+  let deg = Number((layer as HTMLElement).dataset.mainRotation) || 0;
+  const t = getComputedStyle(span).transform;
+  const m = /^matrix\(([^,]+),([^,]+)/.exec(t);
+  if (m) deg += (Math.atan2(Number(m[2]), Number(m[1])) * 180) / Math.PI;
+  return ((Math.round(deg / 90) * 90) % 360 + 360) % 360;
+}
+
+/** Slår sammen bitene av merket tekst som står på samme linje, til én firkant per linje. */
+function mergeFrags(frags: Frag[]): Frag[] {
+  const out: Frag[] = [];
+  for (const f of frags) {
+    const vertical = f.angle % 180 !== 0;
+    // Tykkelsen er linjehøyden; «langs» er leseretningen.
+    const cross = (x: Frag): [number, number] => (vertical ? [x.l, x.r] : [x.t, x.b]);
+    const along = (x: Frag): [number, number] => (vertical ? [x.t, x.b] : [x.l, x.r]);
+    const [c0, c1] = cross(f);
+    const [a0, a1] = along(f);
+    const line = out.find((o) => {
+      if (o.angle !== f.angle) return false;
+      const [o0, o1] = cross(o);
+      const overlap = Math.min(o1, c1) - Math.max(o0, c0);
+      const thick = Math.min(o1 - o0, c1 - c0);
+      if (overlap < thick * 0.5) return false;
+      const [p0, p1] = along(o);
+      return Math.max(p0, a0) - Math.min(p1, a1) <= Math.max(o1 - o0, c1 - c0);
+    });
+    if (line) {
+      line.l = Math.min(line.l, f.l);
+      line.t = Math.min(line.t, f.t);
+      line.r = Math.max(line.r, f.r);
+      line.b = Math.max(line.b, f.b);
+    } else out.push({ ...f });
+  }
+  return out;
 }

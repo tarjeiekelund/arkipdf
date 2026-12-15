@@ -134,7 +134,7 @@ const viewControls = h(
 );
 
 const measureBtn = docBtn(button("Mål", "ruler", () => toggleMeasure(), { title: "Mål avstand, lengde og areal (M)", className: "keep-label" }));
-const markupBtn = docBtn(button("Merk", "markup", () => toggleMarkup(), { title: "Marker med sky, pil og tekst (K)", className: "keep-label" }));
+const markupBtn = docBtn(button("Merk", "markup", () => toggleMarkup(), { title: "Marker med sky, pil, tekst og gulmerking (K)", className: "keep-label" }));
 const signBtn = docBtn(button("Signer", "sign", () => void toggleSign(), { title: "Sett inn signaturen din (tegnet eller fra et bilde)", className: "keep-label" }));
 const textEditBtn = docBtn(button("Rediger", "editText", () => toggleTextEdit(), { title: "Rediger tekst i PDF-en (E)", className: "keep-label" }));
 measure.onChange = () => refresh();
@@ -370,7 +370,7 @@ function emptyState(): HTMLElement {
     ["Ctrl+L", "Presenter i fullskjerm"],
     ["Ctrl+F", "Søk i teksten"],
     ["M", "Mål avstand og areal"],
-    ["K", "Marker med sky, pil og tekst"],
+    ["K", "Marker med sky, pil, tekst og gulmerking"],
     ["E", "Rediger tekst"],
     ["Ctrl+P", "Skriv ut"],
     ["Ctrl+M", "Slå sammen PDF-er"],
@@ -1627,6 +1627,8 @@ window.addEventListener("keydown", (e) => {
   else if (ctrl && (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp")) cycleTab(e.key === "PageUp" || (e.key === "Tab" && e.shiftKey) ? -1 : 1);
   else if (ctrl && k === "s") void saveDoc(e.shiftKey);
   // I et skjemafelt angrer Ctrl+Z skrivingen, ikke sideendringer.
+  // Markeringer laget etter siste sideendring (f.eks. gulmerking fra knappene ved teksten) angres først.
+  else if (ctrl && k === "z" && !typing(e.target) && markup.undoLast()) refresh();
   else if (ctrl && k === "z" && !typing(e.target) && current.pageHistory.length) void undoPages();
   else if (ctrl && k === "f") search.open();
   else if (e.key === "F3") search.step(e.shiftKey ? -1 : 1);

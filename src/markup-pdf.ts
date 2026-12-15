@@ -1,9 +1,11 @@
-// Markering (sky, pil, tekst og signatur): geometri, lagring i PDF-fila og innlesing.
+// Markering (sky, pil, tekst, signatur og tekstmarkering): geometri, lagring i PDF-fila og innlesing.
 //
 // Markeringene skrives som vanlige PDF-kommentarer, slik at de vises og kan
 // redigeres i Acrobat, Bluebeam, Edge o.l.: sky som Square med skykant (BE /C),
-// pil som Line med pilspiss, tekst som FreeText og signatur som Stamp med
-// signaturen som bilde (blekkfarge med gjennomsiktighet). Alle får ferdig tegnet
+// pil som Line med pilspiss, tekst som FreeText, signatur som Stamp med
+// signaturen som bilde (blekkfarge med gjennomsiktighet), og gulmerking,
+// understreking og gjennomstreking som Highlight, Underline og StrikeOut med
+// én firkant (QuadPoints) per tekstlinje. Alle får ferdig tegnet
 // utseende og legges i laget «Merknader (ArkiPDF)», som ArkiPDF skjuler i sin
 // egen visning og tegner redigerbart i stedet. Dataene leses fra nøkkelen
 // «ArkiPDFMarkup».
@@ -32,6 +34,7 @@ import {
   rectangle,
   setFillingRgbColor,
   setFontAndSize,
+  setGraphicsState,
   setLineCap,
   setLineJoin,
   setLineWidth,
@@ -51,14 +54,30 @@ export function isMarkupLayer(name: string | null | undefined): boolean {
   return name === MARKUP_LAYER;
 }
 
-export type MarkupKind = "cloud" | "arrow" | "text" | "sign";
-export type MarkupColor = "red" | "blue" | "black";
+export type TextMarkKind = "highlight" | "underline" | "strike";
+export type MarkupKind = "cloud" | "arrow" | "text" | "sign" | TextMarkKind;
+export type MarkupColor = "red" | "blue" | "black" | "yellow" | "green" | "pink" | "cyan";
+
+export const TEXT_MARKS: readonly TextMarkKind[] = ["highlight", "underline", "strike"];
+
+/** Gulmerking, understreking eller gjennomstreking av tekst. */
+export function isTextMark(kind: MarkupKind): kind is TextMarkKind {
+  return (TEXT_MARKS as readonly string[]).includes(kind);
+}
 
 export const COLORS: Record<MarkupColor, { rgb: [number, number, number]; css: string; name: string }> = {
   red: { rgb: [0.85, 0.16, 0.12], css: "#d9291f", name: "Rød" },
   blue: { rgb: [0.08, 0.4, 0.85], css: "#1466d9", name: "Blå" },
   black: { rgb: [0.1, 0.1, 0.1], css: "#1a1a1a", name: "Svart" },
+  yellow: { rgb: [1, 0.9, 0.2], css: "#ffe633", name: "Gul" },
+  green: { rgb: [0.56, 0.9, 0.45], css: "#8fe673", name: "Grønn" },
+  pink: { rgb: [1, 0.6, 0.8], css: "#ff99cc", name: "Rosa" },
+  cyan: { rgb: [0.5, 0.8, 1], css: "#80ccff", name: "Lyseblå" },
 };
+
+/** Fargene til streker og tekst, og de lyse fargene til gulmerking. */
+export const INK_COLORS: readonly MarkupColor[] = ["red", "blue", "black"];
+export const HIGHLIGHT_COLORS: readonly MarkupColor[] = ["yellow", "green", "pink", "cyan"];
 
 /** Signaturen som bilde: hvor mye blekk det er i hver piksel. */
 export interface SignatureImage {
@@ -71,11 +90,16 @@ export interface SignatureImage {
 export interface StoredMarkup {
   page: number;
   kind: MarkupKind;
-  /** Sky og signatur: to motsatte hjørner. Pil: fra og til (spissen). Tekst: øvre venstre hjørne. */
+  /**
+   * Sky og signatur: to motsatte hjørner. Pil: fra og til (spissen). Tekst: øvre venstre hjørne.
+   * Tekstmarkering: fire punkter per tekstlinje (øvre venstre, øvre høyre, nedre venstre, nedre
+   * høyre slik teksten leses), som QuadPoints i PDF.
+   */
   points: Pt[];
   color: MarkupColor;
   /** Størrelsesenhet i punkter (sidens diagonal / 1000), så markeringen passer arket. */
   u: number;
+  /** Teksten i en tekstboks, eller teksten som er markert (tekstmarkering). */
   text?: string;
   /** Sidens /Rotate da teksten eller signaturen ble lagt inn; den står rett når siden vises. */
   rot?: number;
@@ -224,6 +248,42 @@ export function rectAround(c: Pt, w: number, h: number, rot: number | undefined)
   return [[c[0] - hx, c[1] - hy], [c[0] + hx, c[1] + hy]];
 }
 
+/** Tekstmarkeringens firkanter: [øvre venstre, øvre høyre, nedre venstre, nedre høyre]. */
+export function quadsOf(points: Pt[]): [Pt, Pt, Pt, Pt][] {
+  const out: [Pt, Pt, Pt, Pt][] = [];
+  for (let i = 0; i + 3 < points.length; i += 4) out.push([points[i], points[i + 1], points[i + 2], points[i + 3]]);
+  return out;
+}
+
+/**
+ * Streken for understreking eller gjennomstreking i en firkant: fra, til og tykkelse.
+ * Firkantene fra tekstlaget går fra overkant av bokstavene til litt under grunnlinjen.
+ */
+export function markLine(q: [Pt, Pt, Pt, Pt], kind: "underline" | "strike"): { a: Pt; b: Pt; w: number } {
+  const [tl, tr, bl, br] = q;
+  const h = Math.hypot(tl[0] - bl[0], tl[1] - bl[1]);
+  const f = kind === "underline" ? 0.12 : 0.45;
+  const lerp = (lo: Pt, hi: Pt): Pt => [lo[0] + (hi[0] - lo[0]) * f, lo[1] + (hi[1] - lo[1]) * f];
+  return { a: lerp(bl, tl), b: lerp(br, tr), w: Math.max(0.5, h * 0.07) };
+}
+
+/** Om punktet ligger i (eller nær) en av firkantene. */
+export function inQuads(points: Pt[], p: Pt, tol = 0): boolean {
+  return quadsOf(points).some((q) => {
+    const xs = q.map((c) => c[0]);
+    const ys = q.map((c) => c[1]);
+    return p[0] >= Math.min(...xs) - tol && p[0] <= Math.max(...xs) + tol && p[1] >= Math.min(...ys) - tol && p[1] <= Math.max(...ys) + tol;
+  });
+}
+
+/** Rektangelet a–b som én firkant, med hjørnene slik siden vises. */
+export function rectQuad(a: Pt, b: Pt, rot: number | undefined): Pt[] {
+  const r = displayRect(a, b, rot);
+  const { ex, ey } = displayAxes(rot);
+  const at = (x: number, y: number): Pt => [r.topLeft[0] + ex[0] * x + ey[0] * y, r.topLeft[1] + ex[1] * x + ey[1] * y];
+  return [at(0, 0), at(r.w, 0), at(0, r.h), at(r.w, r.h)];
+}
+
 // ---------- Signaturbildet ----------
 
 export function toBase64(bytes: Uint8Array): string {
@@ -260,7 +320,9 @@ export async function makeSignatureImage(alpha: Uint8Array, w: number, h: number
 
 // ---------- Lesing og skriving ----------
 
-const KINDS: MarkupKind[] = ["cloud", "arrow", "text", "sign"];
+const KINDS: MarkupKind[] = ["cloud", "arrow", "text", "sign", ...TEXT_MARKS];
+const SUBTYPES: Record<TextMarkKind, string> = { highlight: "Highlight", underline: "Underline", strike: "StrikeOut" };
+export const TEXT_MARK_NAMES: Record<TextMarkKind, string> = { highlight: "Gulmerking", underline: "Understreking", strike: "Gjennomstreking" };
 
 /** Leser markeringer som ArkiPDF har lagret i fila. */
 export async function readMarkups(bytes: Uint8Array): Promise<StoredMarkup[]> {
@@ -277,15 +339,16 @@ export async function readMarkups(bytes: Uint8Array): Promise<StoredMarkup[]> {
         const d = JSON.parse(raw);
         if (!KINDS.includes(d.kind) || !Array.isArray(d.points) || !(d.u > 0)) continue;
         const points = (d.points as unknown[]).filter((p): p is Pt => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
-        if (points.length < (d.kind === "text" ? 1 : 2)) continue;
+        const mark = isTextMark(d.kind);
+        if (mark ? points.length < 4 || points.length % 4 : points.length < (d.kind === "text" ? 1 : 2)) continue;
         if (d.kind === "text" && (typeof d.text !== "string" || !d.text.trim())) continue;
         const item: StoredMarkup = {
           page: index,
           kind: d.kind,
           points,
-          color: d.color in COLORS ? d.color : "red",
+          color: d.color in COLORS ? d.color : mark && d.kind === "highlight" ? "yellow" : "red",
           u: d.u,
-          text: d.kind === "text" ? d.text : undefined,
+          text: d.kind === "text" || (mark && typeof d.text === "string" && d.text) ? d.text : undefined,
           rot: Number.isFinite(d.rot) ? d.rot : 0,
         };
         if (d.kind === "sign") {
@@ -418,7 +481,27 @@ export async function writeMarkups(bytes: Uint8Array, items: StoredMarkup[]): Pr
       [KEY]: PDFHexString.fromText(JSON.stringify({ v: 1, kind: m.kind, points: m.points, color: m.color, u: m.u, text: m.text, rot: m.rot })),
     };
 
-    if (m.kind === "sign") {
+    if (isTextMark(m.kind)) {
+      const quads = quadsOf(m.points);
+      if (!quads.length) return;
+      if (m.kind === "highlight") {
+        // Multiply: teksten under blir liggende mørk, som med en ekte merkepenn.
+        resources.ExtGState = { GSMul: { Type: "ExtGState", BM: "Multiply" } };
+        ops.push(setGraphicsState("GSMul"), setFillingRgbColor(...color));
+        for (const [tl, tr, bl, br] of quads) ops.push(moveTo(...tl), lineTo(...tr), lineTo(...br), lineTo(...bl), closePath(), fill());
+      } else {
+        ops.push(setStrokingRgbColor(...color), setLineCap(0));
+        for (const q of quads) {
+          const l = markLine(q, m.kind);
+          ops.push(setLineWidth(l.w), moveTo(...l.a), lineTo(...l.b), stroke());
+        }
+      }
+      const xs = m.points.map((p) => p[0]);
+      const ys = m.points.map((p) => p[1]);
+      const pad = 1;
+      bbox = [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad];
+      Object.assign(dict, { Subtype: SUBTYPES[m.kind], QuadPoints: m.points.flat(), Contents: PDFHexString.fromText(m.text || TEXT_MARK_NAMES[m.kind]) });
+    } else if (m.kind === "sign") {
       if (!m.img) return;
       const [a, b] = m.points;
       const r = displayRect(a, b, m.rot);
@@ -486,7 +569,7 @@ export async function writeMarkups(bytes: Uint8Array, items: StoredMarkup[]): Pr
     const stream = ctx.formXObject(ops, { BBox: bbox, Matrix: [1, 0, 0, 1, 0, 0], Resources: resources as never });
     dict.Rect = bbox;
     dict.AP = { N: ctx.register(stream) };
-    if (m.kind !== "text") dict.Contents = PDFHexString.fromText(m.kind === "cloud" ? "Sky" : m.kind === "arrow" ? "Pil" : "Signatur");
+    if (!dict.Contents) dict.Contents = PDFHexString.fromText(m.kind === "cloud" ? "Sky" : m.kind === "arrow" ? "Pil" : "Signatur");
     page.node.addAnnot(ctx.register(ctx.obj(dict as never)));
   });
   return doc.save();
