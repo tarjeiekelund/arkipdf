@@ -88,7 +88,11 @@ export class Viewer {
   /** Kalles for lenker til nettsider. */
   onOpenUrl: (url: string) => void = () => {};
   /** Kalles hver gang en side er tegnet, så andre lag (f.eks. mål) kan legges på. */
-  onPageRendered: ((page: number, pageEl: HTMLDivElement, geometry: PageGeometry) => void) | null = null;
+  private pageListeners: Array<(page: number, pageEl: HTMLDivElement, geometry: PageGeometry) => void> = [];
+
+  addPageListener(fn: (page: number, pageEl: HTMLDivElement, geometry: PageGeometry) => void): void {
+    this.pageListeners.push(fn);
+  }
 
   constructor() {
     this.pagesEl = document.createElement("div");
@@ -562,7 +566,8 @@ export class Viewer {
     pageEl.replaceChildren(...children);
     entry.canvas = canvas;
     entry.cancel = undefined;
-    this.onPageRendered?.(i, pageEl, page.getViewport({ scale: 1, rotation: (page.rotate + rot) % 360 }));
+    const geometry = page.getViewport({ scale: 1, rotation: (page.rotate + rot) % 360 });
+    for (const fn of this.pageListeners) fn(i, pageEl, geometry);
 
     const textLayer = new pdfjs.TextLayer({
       textContentSource: page.streamTextContent(),

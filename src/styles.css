@@ -360,24 +360,120 @@ select:focus-visible,
   color: var(--muted);
 }
 
-/* Tekst bare på de viktigste knappene; resten har verktøytips. */
-.toolbar .btn:not(.keep-label):not(.split-main) span {
-  display: none;
+/* Tre soner: fil til venstre, verktøyene i midten, visning til høyre. Sidesonene
+   deler plassen likt, så verktøygruppa står midt i vinduet. */
+.toolbar {
+  gap: 8px;
 }
 
-@media (max-width: 1100px) {
-  .toolbar .keep-label span,
-  .subbar .hint {
+.tb-zone {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tb-view {
+  justify-content: flex-end;
+}
+
+.tb-modes {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.toolbar .tb-modes .btn {
+  height: 30px;
+  padding: 0 11px;
+  font-weight: 600;
+}
+
+.toolbar .tb-modes .btn.active {
+  color: var(--accent-strong);
+}
+
+.toolbar .icon.caret {
+  width: 14px;
+  height: 14px;
+  margin-left: -2px;
+}
+
+.toolbar .zoom-btn {
+  height: 30px;
+  min-width: 70px;
+  padding: 0 6px 0 8px;
+  gap: 2px;
+  justify-content: center;
+  border-color: var(--border);
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Uten dokument: bare det som virker uten (Åpne og Slå sammen). */
+.toolbar.no-doc .tb-doc,
+.toolbar.no-doc .tb-modes,
+.toolbar.no-doc .tb-view {
+  visibility: hidden;
+}
+
+/* Smalt vindu: det minst viktige forsvinner først, verktøyene beholder teksten. */
+@media (max-width: 1360px) {
+  .toolbar .tb-label span,
+  .toolbar .split-main span {
     display: none;
   }
 }
 
-@media (max-width: 760px) {
-  .split-main span,
-  .page-total,
-  .zoom-label {
+@media (max-width: 1180px) {
+  .toolbar .tb-rotate,
+  .toolbar .page-total {
     display: none;
   }
+}
+
+@media (max-width: 1000px) {
+  .toolbar .tb-doc span,
+  .toolbar .tb-modes .btn span {
+    display: none;
+  }
+}
+
+/* Menyer med ikon og hurtigtast. */
+.popover-item.with-key {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.popover-item .pi-icon {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.popover-item .pi-label {
+  flex: 1;
+}
+
+.popover-item kbd {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.popover-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
 }
 
 /* ---------- Hovedområde ---------- */
@@ -657,7 +753,8 @@ main {
 /* ---------- Startside og lasting ---------- */
 
 /* Startsiden ligger på den lyse bakgrunnen; den mørkere flaten er for dokumenter. */
-.content:has(> .empty) {
+.content:has(> .empty),
+.content:has(> .start) {
   background: var(--bg);
 }
 
@@ -714,23 +811,6 @@ main {
   font-size: 64px;
   font-weight: 800;
   letter-spacing: -0.05em;
-}
-
-.shortcuts {
-  display: grid;
-  grid-template-columns: auto auto;
-  gap: 8px 14px;
-  margin-top: 28px;
-  text-align: left;
-  color: var(--muted);
-}
-
-.shortcuts dt {
-  text-align: right;
-}
-
-.shortcuts dd {
-  margin: 0;
 }
 
 .loading {
@@ -1698,58 +1778,89 @@ input.range {
 
 /* ---------- Nylige filer på startsiden ---------- */
 
-.recent {
-  width: min(520px, 100%);
-  margin-top: 18px;
-  text-align: left;
+/* Startsiden med nylig åpnede filer først (uten dem: .empty over). */
+.start {
+  margin: auto;
+  width: min(1040px, calc(100% - 64px));
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 32px 0 48px;
+}
+
+.start-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.start-logo svg {
+  display: block;
+  width: 40px;
+  height: 40px;
+}
+
+.start-wordmark {
+  font-size: 28px;
 }
 
 .recent h2 {
-  margin: 0 0 6px 4px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  margin: 0 0 12px;
+  font-size: 20px;
+  font-weight: 700;
 }
 
 .recent ul {
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  overflow: hidden;
-}
-
-.recent li + li {
-  border-top: 1px solid var(--border);
-}
-
-.recent-item {
   display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: auto auto;
-  column-gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 16px;
+}
+
+.recent-card {
   width: 100%;
-  padding: 8px 12px;
-  border: 0;
-  background: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.recent-item:hover {
-  background: var(--surface-2);
+.recent-card:hover,
+.recent-card:focus-visible {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow);
+  outline: none;
 }
 
-.recent-item .file-icon {
-  grid-row: span 2;
+.recent-thumb {
+  height: 140px;
   display: flex;
   align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px var(--surface-2);
+}
+
+.recent-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.recent-thumb .file-icon svg {
+  width: 36px;
+  height: 36px;
   color: var(--accent);
 }
 
@@ -1768,13 +1879,66 @@ input.range {
   font-size: 12px;
 }
 
+.start-drop {
+  margin: -8px 0 0;
+}
+
+.start-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.start .start-keys {
+  justify-content: flex-start;
+}
+
+.empty .start-keys {
+  margin-top: 28px;
+}
+
+.start-keys span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.start-keys kbd {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+}
+
 /* ---------- Måling ---------- */
 
-.measure-bar,
-.markup-bar,
-.redact-bar {
-  flex-wrap: wrap;
-  row-gap: 6px;
+/* Verktøylinjene står på én rad (se fitBar i ui.ts): blir det trangt, skjules
+   teksten på verktøyknappene, så etikettene på feltene. */
+.subbar {
+  flex-wrap: nowrap;
+}
+
+.subbar.compact .tool-group .btn span,
+.subbar.compact .tool-group .btn .tool-label {
+  display: none;
+}
+
+.subbar.tight .inline-field:not(.check) > span,
+.subbar.tight .redact-status,
+.subbar.tight .textedit-bar .small {
+  display: none;
+}
+
+.subbar.tight .redact-search {
+  width: 170px;
 }
 
 .inline-field {
@@ -1783,6 +1947,7 @@ input.range {
   gap: 6px;
   color: var(--muted);
   font-size: 13px;
+  white-space: nowrap;
 }
 
 .inline-field select {
@@ -1802,14 +1967,35 @@ input.range {
 
 /* Hjelpeteksten krymper i stedet for å brekke linja: ellers endres høyden
    på visningen, og tegningen hopper mens man måler. */
-.measure-hint {
-  flex: 1 1 0;
-  text-align: right;
+/* Hjelpeteksten til verktøyet står som en merkelapp nederst i dokumentvinduet
+   (ikke i linja, der den ville blitt kuttet). Linja er skjult når verktøyet er av,
+   og da er merkelappen det også. */
+.mode-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: max-content;
+  max-width: min(760px, calc(100% - 48px));
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgb(20 24 22 / 0.86);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
+}
+
+.mode-hint:empty {
+  display: none;
+}
+
+.redact-status {
   font-size: 13px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
 }
 
 .form .row {

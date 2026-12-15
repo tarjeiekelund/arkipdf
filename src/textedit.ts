@@ -6,6 +6,7 @@ import type { PDFDocumentProxy } from "./pdf";
 import { groupLines, lineContains, onLine, type Run, type TextItemLike, type TextLine } from "./textedit-pdf";
 import { button, h } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
+import { PageOverlays } from "./overlay";
 
 interface Layer {
   el: HTMLDivElement;
@@ -21,7 +22,10 @@ export class TextEditor {
   private doc: PDFDocumentProxy | null = null;
   private lines = new Map<number, Promise<TextLine[]>>();
   private loaded = new Map<number, TextLine[]>();
-  private layers = new Map<number, Layer>();
+  private readonly ov: PageOverlays<Layer>;
+  private get layers(): Map<number, Layer> {
+    return this.ov.layers;
+  }
   private hover: { page: number; line: TextLine } | null = null;
   /** Siste musebevegelse, så linjen kan markeres når linjene er lest inn. */
   private lastMove: MouseEvent | null = null;
@@ -36,7 +40,9 @@ export class TextEditor {
   onEdit: (line: TextLine, text: string) => Promise<void> = async () => {};
 
   constructor(private readonly viewer: Viewer) {
-    this.hint = h("span", { class: "measure-hint muted" }, "Klikk en tekstlinje for å endre den · Enter bruker endringen · Esc avbryter · Ctrl+Z angrer");
+    // Laget over hver side (se overlay.ts).
+    this.ov = new PageOverlays<Layer>(viewer, { create: (_page, geom) => this.createLayer(geom), attach: (page, layer, pageEl) => this.placeLayer(page, layer, pageEl) });
+    this.hint = h("span", { class: "mode-hint" }, "Klikk en tekstlinje for å endre den · Enter bruker endringen · Esc avbryter · Ctrl+Z angrer");
     this.bar = h(
       "div",
       { class: "subbar textedit-bar", hidden: true },
@@ -47,11 +53,6 @@ export class TextEditor {
       button("", "close", () => this.close(), { title: "Avslutt redigering (Esc)", className: "ghost" }),
     );
     this.setupPointer();
-    const prev = viewer.onPageRendered;
-    viewer.onPageRendered = (page, pageEl, geom) => {
-      prev?.(page, pageEl, geom);
-      this.attach(page, pageEl, geom);
-    };
   }
 
   setDocument(doc: PDFDocumentProxy | null): void {
@@ -286,18 +287,15 @@ export class TextEditor {
     this.viewer.el.focus({ preventScroll: true });
   }
 
-  private attach(page: number, pageEl: HTMLDivElement, geom: PageGeometry): void {
-    let layer = this.layers.get(page);
-    if (!layer) {
-      const svg = document.createElementNS(SVG, "svg");
-      svg.setAttribute("preserveAspectRatio", "none");
-      const el = h("div", { class: "texteditLayer" });
-      el.append(svg);
-      layer = { el, svg, geom };
-      this.layers.set(page, layer);
-    }
-    layer.geom = geom;
-    layer.svg.setAttribute("viewBox", `0 0 ${geom.width} ${geom.height}`);
+  private createLayer(geom: PageGeometry): Layer {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("preserveAspectRatio", "none");
+    const el = h("div", { class: "texteditLayer" });
+    el.append(svg);
+    return { el, svg, geom };
+  }
+
+  private placeLayer(page: number, layer: Layer, pageEl: HTMLDivElement): void {
     pageEl.append(layer.el);
     // Les linjene i forkant, så de er klare når musa kommer.
     if (this.active) this.pageLines(page);

@@ -2,6 +2,7 @@
 import type { PageItem } from "./edit";
 import type { ThumbCache } from "./pdf";
 import { button, h, icon, toast } from "./ui";
+import { store } from "./store";
 
 export interface OrganizeCallbacks {
   save: (items: PageItem[]) => Promise<void>;
@@ -74,20 +75,11 @@ export class Organizer {
 
   /** Glidebryter for miniatyrstørrelse; store tegninger trenger store miniatyrer. */
   private sizeSlider(): HTMLElement {
-    let size = 150;
-    try {
-      size = Number(localStorage.getItem("thumbSize")) || 150;
-    } catch {
-      /* ikke kritisk */
-    }
+    const size = Number(store.get("thumbSize")) || 150;
     const input = h("input", { type: "range", min: "90", max: "360", step: "10", value: String(size), "aria-label": "Størrelse på miniatyrer", title: "Størrelse på miniatyrer" });
     const apply = () => {
       this.el.style.setProperty("--thumb", `${input.value}px`);
-      try {
-        localStorage.setItem("thumbSize", input.value);
-      } catch {
-        /* ikke kritisk */
-      }
+      store.set("thumbSize", input.value);
     };
     input.addEventListener("input", apply);
     queueMicrotask(apply);

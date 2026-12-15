@@ -18,19 +18,37 @@ Appen het tidligere Blad. Mål som er lagret i PDF-er med Blad, leses som før.
 | Presentere i fullskjerm | **Ctrl+L** (eller F5). Se [Presentasjon](#presentasjon) |
 | Slå sammen flere PDF-er | **Ctrl+M**. Velg filer (også bilder, som blir en side hver) og sett rekkefølgen. Resultatet vises før det lagres, så du kan se over sidene og justere med «Sorter sider» (knappen «Bruk» tar endringene i bruk); **Ctrl+S** lagrer. Hver fil får et bokmerke med filnavnet. Resultatet åpnes i en ny fane. Fra Utforsker: marker PDF-ene, høyreklikk og velg **Send til → ArkiPDF – slå sammen PDF-er** (i Windows 11 under «Vis flere alternativer») |
 | Endre rekkefølge på sider | Dra miniatyrene i sidepanelet dit du vil ha dem. Ctrl-klikk og Shift-klikk velger flere sider, som dras samlet. **Delete** sletter valgte sider, og **Ctrl+Z** angrer. Endringene gjelder med én gang, men skrives til fila først når du lagrer: fanen får en prikk, og stripa over dokumentet har **Lagre** (Ctrl+S), **Lagre som…** (Ctrl+Shift+S) og **Forkast**. Mål følger sidene sine |
-| Sortere i rutenett | **Ctrl+K** («Sorter sider») viser alle sidene i et rutenett med store miniatyrer, der du også kan rotere (Ctrl+R). **Bruk** tar endringene i bruk og går tilbake til vanlig visning; de lagres som over |
-| Redusere filstørrelsen | Knappen **Reduser**. Dialogen viser først hva som tar plass i fila (bilder, tekst og vektorgrafikk, fonter, metadata), så du ser hva det er å hente. **Minst mulig** skalerer bildene ned til 100 dpi med hardere komprimering og fjerner metadata og programdata som ikke vises (f.eks. XMP som InDesign legger på hvert bilde, og miniatyrer); **Skjerm og e-post** skalerer bildene ned til 150 dpi slik de står på arket; **Utskrift** til 300 dpi. Linjer, tekst og mål er vektorer og røres ikke. Like bilder og fonter (vanlig i sammenslåtte sett) lagres bare én gang, og ubrukte objekter fjernes. Resultatet vises før det lagres, og Ctrl+Z angrer |
-| Hente ut sider som egne PDF-er | **Ctrl+E** (knappen **Eksporter**), eller høyreklikk valgte sider i sidepanelet. Velg alle sider, gjeldende side, sidene som er valgt i sidepanelet eller et utvalg («1-3, 7»). **Én fil per side** lagrer hver side i mappa du velger, som «tegning-side-01.pdf»; **samlet** åpner sidene som et nytt dokument i en egen fane. Ulagrede mål, markeringer og utfylte felt blir med, og ArkiPDF spør før filer overskrives |
+| Sortere i rutenett | **Ctrl+K** (**Dokument › Sorter sider**) viser alle sidene i et rutenett med store miniatyrer, der du også kan rotere (Ctrl+R). **Bruk** tar endringene i bruk og går tilbake til vanlig visning; de lagres som over |
+| Redusere filstørrelsen | **Dokument › Reduser filstørrelse…**. Dialogen viser først hva som tar plass i fila (bilder, tekst og vektorgrafikk, fonter, metadata), så du ser hva det er å hente. **Minst mulig** skalerer bildene ned til 100 dpi med hardere komprimering og fjerner metadata og programdata som ikke vises (f.eks. XMP som InDesign legger på hvert bilde, og miniatyrer); **Skjerm og e-post** skalerer bildene ned til 150 dpi slik de står på arket; **Utskrift** til 300 dpi. Linjer, tekst og mål er vektorer og røres ikke. Like bilder og fonter (vanlig i sammenslåtte sett) lagres bare én gang, og ubrukte objekter fjernes. Resultatet vises før det lagres, og Ctrl+Z angrer |
+| Hente ut sider som egne PDF-er | **Ctrl+E** (**Dokument › Eksporter sider…**), eller høyreklikk valgte sider i sidepanelet. Velg alle sider, gjeldende side, sidene som er valgt i sidepanelet eller et utvalg («1-3, 7»). **Én fil per side** lagrer hver side i mappa du velger, som «tegning-side-01.pdf»; **samlet** åpner sidene som et nytt dokument i en egen fane. Ulagrede mål, markeringer og utfylte felt blir med, og ArkiPDF spør før filer overskrives |
 | Eksportere til PNG | Samme dialog (**Ctrl+E**), med **PNG-bilder**: én fil per side i 96–600 DPI |
 | Søke i teksten | **Ctrl+F**. Treffene markeres i dokumentet. Enter/F3 går til neste, Shift+Enter/Shift+F3 til forrige |
 | Skrive ut | **Ctrl+P**. Se [Utskrift](#utskrift) |
 | Markere med sky, pil og tekst | **K**. Se [Markering](#markering) |
 | Gulmerke, understreke og streke gjennom tekst | Merk teksten, og velg farge eller strek i knappene som dukker opp ved teksten. Eller bruk verktøyene i **Merk**. Se [Gulmerking](#gulmerking-understreking-og-gjennomstreking) |
-| Signere | Knappen **Signer**. Tegn signaturen eller hent den fra et bilde, og klikk der den skal stå. Se [Signatur](#signatur) |
+| Signere | I **Merk**, velg **Signatur** (**N**). Tegn signaturen eller hent den fra et bilde, og klikk der den skal stå. Se [Signatur](#signatur) |
 | Redigere tekst | **E** (knappen **Rediger**). Se [Redigere tekst](#redigere-tekst) |
-| Sladde | Knappen **Sladd**. Innholdet fjernes fra fila for godt. Se [Sladding](#sladding) |
+| Sladde | Verktøyet **Sladd**. Innholdet fjernes fra fila for godt når du låser sladdingen. Se [Sladding](#sladding) |
 | Word, Excel og PowerPoint til PDF | Åpne eller dra inn dokumentet (også i **Slå sammen**). Office på PC-en gjør det om i bakgrunnen, uten å vise vinduer; finnes ikke Office, brukes LibreOffice hvis det er installert. Resultatet vises før det lagres |
 | Fylle ut skjemaer | Klikk i feltene og skriv. Se [Skjemaer](#skjemaer) |
+
+### Verktøylinja
+
+Verktøylinja har tre faste deler:
+
+- **Til venstre:** **Åpne**, **Slå sammen** og menyen **Dokument** (Sorter
+  sider, Eksporter sider, Reduser filstørrelse, Skriv ut), som virker på fila
+  du har åpen.
+- **I midten:** verktøyene **Mål** (M), **Merk** (K), **Rediger** (E) og
+  **Sladd**. Bare ett er åpent om gangen, og det har sin egen linje under
+  verktøylinja. Hjelpeteksten for verktøyet står nederst i dokumentvinduet.
+- **Til høyre:** søk, sidenummer, zoom og **Presenter**. Zoommenyen (klikk på
+  prosenttallet) har Tilpass, Tilpass bredde, Hel side og 100 %, og dessuten
+  Roter visningen, Håndverktøy og Vis miniatyrer.
+
+Ulagrede endringer, også mål og markeringer, vises i linja **Endret** over
+dokumentet, med **Lagre**, **Lagre som…** og **Forkast**. I smale vinduer
+forsvinner tekst på knappene før noe blir kuttet; verktøytipsene står igjen.
 
 ### Tegninger
 
@@ -39,7 +57,8 @@ Appen het tidligere Blad. Mål som er lagret i PDF-er med Blad, leses som før.
   også på A0.
 - **Zoom mot musepekeren** med Ctrl+musehjul eller knip på styreflaten.
 - **Dra tegningen rundt:** hold inne **mellomrom** og dra, dra med **midtre
-  musetast**, eller velg håndverktøyet (**H**; **V** tilbake til markering).
+  musetast**, eller velg **Håndverktøy** i zoommenyen (**H**; **V** tilbake
+  til markering).
 - **Roter visningen** med **R** (Shift+R mot klokka). Fila endres ikke.
 - **Bokmerker** vises i sidepanelet (fanen «Bokmerker»), og **lenker** i
   PDF-en er klikkbare. Lenker til nettsider åpnes i nettleseren etter at du
@@ -99,7 +118,7 @@ Trykk **M** (eller knappen **Mål**) for å måle på tegningen.
 - Lista nederst til høyre viser alle målene med sum av areal og lengder.
   **Kopier som tabell** gir en tabell du kan lime rett inn i Excel.
 - Mellomrom og midtre musetast flytter tegningen også mens du måler.
-- **Lagre i fila** (knappen i lista, eller Ctrl+S mens du måler) skriver
+- **Lagre** (i linja «Endret» over dokumentet, eller Ctrl+S) skriver
   målene inn i PDF-en som vanlige målekommentarer, med linjer, farge, navn og tall
   (også lengden på hver side av lengde- og arealmål). De
   vises da også i Acrobat, Bluebeam og andre PDF-lesere, samlet i laget
@@ -129,7 +148,7 @@ Trykk **K** (eller knappen **Merk**) for å markere på tegningen.
   Ctrl+Z angrer.
 - Strek, buer og skrift følger arkets størrelse, så markeringene ser like ut
   på A4 og A1.
-- **Lagre** (knappen i linja, eller Ctrl+S) skriver markeringene inn i PDF-en
+- **Lagre** (i linja «Endret» over dokumentet, eller Ctrl+S) skriver markeringene inn i PDF-en
   som vanlige kommentarer: skyen som rektangel med skykant, pila som linje med
   pilspiss og teksten som tekstboks. De vises og kan endres i Acrobat,
   Bluebeam, Edge og andre PDF-lesere, og ligger i laget «Merknader (ArkiPDF)».
@@ -183,11 +202,11 @@ et navn eller en linje i et tittelfelt.
 
 ### Sladding
 
-Trykk **Sladd**, og merk det som skal bort: merk tekst som vanlig (den
-merkes linje for linje, og dobbeltklikk merker ett ord), dra opp områder fra
+Trykk **Sladd**, og velg det som skal bort: merk tekst som vanlig (den
+velges linje for linje, og dobbeltklikk velger ett ord), dra opp områder fra
 et sted uten tekst, eller skriv en tekst (f.eks. et beløp) i søkefeltet og trykk
-**Merk treff** for å merke alle steder den står. Se over merkingene (klikk en og trykk Delete for å fjerne den),
-og trykk **Sladd**.
+**Finn og velg** for å velge alle steder den står. Se over områdene (klikk et
+og trykk Delete for å fjerne det), og trykk **Lås sladding**.
 
 - Alt under områdene fjernes fra selve fila, ikke bare dekket over: tekst tegn
   for tegn (også usynlig tekst, f.eks. fra OCR), pikslene i bilder, og
@@ -204,21 +223,21 @@ og trykk **Sladd**.
   alt i fila som ikke lenger brukes.
 - Ctrl+Z angrer til du lagrer. Bruk **Lagre som…**, så beholder du originalen.
 - **Sladding i to trinn (til vurdering):** trykk **Til vurdering…** i stedet
-  for **Sladd**. Merkingene lagres da i en kopi av fila som forslag til
+  for **Lås sladding**. Merkingene lagres da i en kopi av fila som forslag til
   sladding, uten at noe fjernes, slik «Merk for sladding» i Acrobat. Mottakeren
   (f.eks. et innkjøpskontor) ser områdene med rød ramme, og kan endre dem og
   låse sladdingen i Acrobat Pro med «Bruk» (Apply) i sladdeverktøyet, eller i
-  ArkiPDF med **Sladd**. **Innholdet under står i fila til sladdingen er
+  ArkiPDF med **Lås sladding**. **Innholdet under står i fila til sladdingen er
   låst**, så send fila bare til dem som skal vurdere den.
 - Åpner du en fil med forslag til sladding (fra ArkiPDF eller Acrobat), sier
   ArkiPDF fra, og områdene ligger klare i **Sladd**. Endrer du dem, lagrer
-  **Til vurdering…** endringene; **Sladd** låser sladdingen.
+  **Til vurdering…** endringene; **Lås sladding** fjerner innholdet.
 - Filnavnet endres ikke: gi den sladdede fila et nytt navn med **Lagre som…**
   hvis navnet avslører noe.
 
 ### Signatur
 
-Trykk **Signer** (eller **N** mens du markerer). Første gang tegner du
+Åpne **Merk** og velg **Signatur** (**N**). Første gang tegner du
 signaturen med musa, en penn eller fingeren, eller henter den fra et bilde
 (**Fra bilde**): et foto eller en skanning av signaturen på hvitt papir.
 Papiret blir gjennomsiktig, så bare blekket blir med. Signaturen huskes på
@@ -346,13 +365,17 @@ at repoet er offentlig; ellers skjer det ingenting. Uten nett merkes den ikke.
 ```
 .
 ├── src/             grensesnitt (TypeScript, uten rammeverk)
-│   ├── main.ts      oppstart, verktøylinje, tastatursnarveier
+│   ├── main.ts      oppstart, faner, lagring, tastatursnarveier
+│   ├── toolbar.ts   verktøylinja: fil, verktøy og visning, Dokument- og zoommenyen
+│   ├── overlay.ts   lagene over sidene som verktøyene tegner i, og musa i PDF-punkter
+│   ├── store.ts     innstillinger som huskes mellom øktene
 │   ├── viewer.ts    kontinuerlig sidevisning, skarp dyp zoom, håndverktøy
 │   ├── links.ts     lenker og bokmerkemål
 │   ├── measure.ts   måling: verktøy, målestokk, liste
 │   ├── measure-math.ts beregninger og innebygd målestokk i PDF
 │   ├── measure-pdf.ts lagring av mål som PDF-kommentarer
-│   ├── markup.ts    markering: sky, pil, tekst og signatur
+│   ├── markup.ts    markering: sky, pil, tekst, signatur og gulmerking
+│   ├── textselect.ts merket tekst som firkanter i PDF-koordinater
 │   ├── markup-pdf.ts lagring av markeringer som PDF-kommentarer, låsing av signaturer
 │   ├── signature.ts tegning av signaturen, eller fra et bilde
 │   ├── snap.ts      snapping til streker i tegningen
@@ -371,7 +394,8 @@ at repoet er offentlig; ellers skjer det ingenting. Uten nett merkes den ikke.
 │   ├── textedit-pdf.ts tolking av innholdsstrømmer og utskifting av tekst
 │   ├── fonts.ts     fra fontnavn i PDF-en til fontfil i Windows
 │   ├── redact.ts    «Sladd»: merking av områder og søk
-│   ├── redact-pdf.ts fjerning av tekst, bilder, figurer og kommentarer i områdene
+│   ├── redact-pdf.ts fjerning av tekst, bilder, figurer og kommentarer i områdene, sladdemerker
+│   ├── redact-geom.ts kutting av streker og flater ved kanten av et område
 │   └── platform.ts  fil- og vindusfunksjoner (Tauri, med nettleser-reserve)
 ├── branding/        grafisk profil (BRAND.md) og kildefiler for ikonet
 └── src-tauri/       Rust-skallet (lesing/skriving av filer, installer-oppsett)
@@ -386,6 +410,7 @@ npm install
 npm run dev          # bare grensesnittet i nettleseren, http://localhost:1420
 npx tauri dev        # hele appen i eget vindu
 npm test             # selvtester: sortering, sammenslåing, måling, snapping, lagring
+npm run test:ui      # røyktest av grensesnittet i Chromium (krever Playwright)
 npm run icons        # lager programikonene på nytt fra branding/*.svg
 npx tauri build      # installer i src-tauri/target/release/bundle/nsis/
 ```

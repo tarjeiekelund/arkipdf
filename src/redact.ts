@@ -8,6 +8,7 @@ import type { Pt } from "./measure-math";
 import type { PDFDocumentProxy } from "./pdf";
 import { readRedactMarks, type Rect, type RedactArea } from "./redact-pdf";
 import { selectionQuads } from "./textselect";
+import { PageOverlays } from "./overlay";
 import { button, h, toast } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
 
@@ -31,7 +32,10 @@ export class Redactor {
   private marksByDoc = new WeakMap<PDFDocumentProxy, Mark[]>();
   private nextId = 1;
   private selected: number | null = null;
-  private layers = new Map<number, Layer>();
+  private readonly ov: PageOverlays<Layer>;
+  private get layers(): Map<number, Layer> {
+    return this.ov.layers;
+  }
   private drawing: { page: number; a: Pt; b: Pt; x: number; y: number } | null = null;
   /** Musa er trykket ned på tekst (tekst merkes). */
   private textPress = false;
@@ -53,38 +57,35 @@ export class Redactor {
   onMarksInFile: (doc: PDFDocumentProxy, count: number) => void = () => {};
 
   constructor(private readonly viewer: Viewer) {
-    this.search = h("input", { type: "search", class: "redact-search", placeholder: "Søk etter tekst å sladde, f.eks. et beløp", "aria-label": "Søk etter tekst å sladde" });
+    // Laget over hver side (se overlay.ts).
+    this.ov = new PageOverlays<Layer>(viewer, { create: (_page, geom) => this.createLayer(geom), attach: (page, layer, pageEl) => this.placeLayer(page, layer, pageEl) });
+    this.search = h("input", { type: "search", class: "redact-search", placeholder: "Finn tekst, f.eks. et beløp", "aria-label": "Finn tekst som skal sladdes" });
     this.search.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Enter") void this.markMatches();
       if (e.key === "Escape") this.search.blur();
     });
-    this.applyBtn = button("Sladd", "redact", () => void this.apply(), { primary: true, className: "danger", title: "Fjern innholdet under de merkede områdene for godt" });
+    this.applyBtn = button("Lås sladding", "lock", () => void this.apply(), { primary: true, className: "danger", title: "Fjern innholdet under de valgte områdene for godt" });
     this.reviewBtn = button("Til vurdering…", null, () => void this.markForReview(), {
-      title: "Lagre merkingene i fila uten å sladde, så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro)",
+      title: "Lagre de valgte områdene i fila som forslag til sladding, uten å fjerne noe, så mottakeren kan se over og låse sladdingen (f.eks. i Acrobat Pro)",
     });
-    this.status = h("span", { class: "measure-hint redact-status" });
-    this.hint = h("span", { class: "measure-hint muted" }, "Merk teksten, eller dra over et område · klikk en merking og trykk Delete for å fjerne den");
+    this.status = h("span", { class: "redact-status muted" });
+    this.hint = h("span", { class: "mode-hint" }, "Velg tekst, eller dra over et område · klikk et område og trykk Delete for å fjerne det · Esc avslutter");
     this.bar = h(
       "div",
       { class: "subbar redact-bar", hidden: true },
       h("strong", {}, "Sladd"),
       this.search,
-      button("Merk treff", null, () => void this.markMatches(), { title: "Merk alle steder teksten står, i hele dokumentet" }),
+      button("Finn og velg", null, () => void this.markMatches(), { title: "Velg alle steder teksten står, i hele dokumentet" }),
       h("span", { class: "sep" }),
       this.hint,
-      button("Fjern merkingene", null, () => this.clear(), { className: "ghost" }),
+      button("Fjern alle", null, () => this.clear(), { className: "ghost", title: "Fjern alle valgte områder" }),
       this.status,
       this.reviewBtn,
       this.applyBtn,
       button("", "close", () => this.close(), { title: "Avslutt sladding (Esc)", className: "ghost" }),
     );
     this.setupPointer();
-    const prev = viewer.onPageRendered;
-    viewer.onPageRendered = (page, pageEl, geom) => {
-      prev?.(page, pageEl, geom);
-      this.attach(page, pageEl, geom);
-    };
     this.refreshBar();
   }
 
@@ -185,16 +186,16 @@ export class Redactor {
   private refreshBar(): void {
     const n = this.marks.length;
     this.applyBtn.disabled = !n;
-    this.applyBtn.querySelector("span")!.textContent = n ? `Sladd (${n})` : "Sladd";
+    this.applyBtn.querySelector("span")!.textContent = n ? `Lås sladding (${n})` : "Lås sladding";
     const inFile = this.doc ? this.fileMarks.get(this.doc) : undefined;
     const changed = inFile !== undefined && inFile !== signature(this.marks);
     // Til vurdering: når det er noe å lagre, eller merkene i fila skal endres.
     this.reviewBtn.disabled = !n && !changed;
-    this.status.textContent = inFile === undefined ? "" : changed ? "Endret siden merkene i fila" : "Forslag fra fila – ikke sladdet ennå";
+    this.status.textContent = inFile === undefined ? "" : changed ? "Endret fra forslaget i fila" : "Forslag fra fila";
     // Linja har ikke plass til begge: forslag fra fila er viktigere enn hjelpeteksten.
     this.status.hidden = inFile === undefined;
     this.hint.hidden = inFile !== undefined;
-    this.status.title = inFile === undefined ? "" : "Fila har sladdemerker som ikke er låst. «Sladd» låser sladdingen; «Til vurdering…» lagrer endringer i merkingene.";
+    this.status.title = inFile === undefined ? "" : "Fila har forslag til sladding som ikke er låst. «Lås sladding» fjerner innholdet; «Til vurdering…» lagrer endringer i forslaget.";
   }
 
   private async markForReview(): Promise<void> {
@@ -262,7 +263,7 @@ export class Redactor {
     }
     this.redrawAll();
     this.refreshBar();
-    toast(count ? `${count} treff merket. Se over merkingene før du sladder.` : `Fant ikke «${this.search.value.trim()}».`, count ? "success" : "info");
+    toast(count ? `${count} treff valgt. Se over områdene før du låser sladdingen.` : `Fant ikke «${this.search.value.trim()}».`, count ? "success" : "info");
   }
 
   // ---------- Mus ----------
@@ -343,41 +344,20 @@ export class Redactor {
   }
 
   private hitPage(e: MouseEvent, onPage?: number): { page: number; p: Pt } | null {
-    let page: number;
-    let box: Element;
-    if (onPage !== undefined) {
-      const l = this.layers.get(onPage);
-      if (!l || !l.el.isConnected) return null;
-      page = onPage;
-      box = l.el;
-    } else {
-      const pageEl = (e.target as HTMLElement).closest(".page") as HTMLElement | null;
-      if (!pageEl) return null;
-      page = Number(pageEl.dataset.index);
-      box = pageEl;
-    }
-    const layer = this.layers.get(page);
-    if (!layer) return null;
-    const r = box.getBoundingClientRect();
-    const g = layer.geom;
-    const [x, y] = g.convertToPdfPoint(((e.clientX - r.left) / r.width) * g.width, ((e.clientY - r.top) / r.height) * g.height) as number[];
-    return { page, p: [x, y] };
+    return this.ov.hit(e, onPage);
   }
 
   // ---------- Tegning ----------
 
-  private attach(page: number, pageEl: HTMLDivElement, geom: PageGeometry): void {
-    let layer = this.layers.get(page);
-    if (!layer) {
-      const svg = document.createElementNS(SVG, "svg");
-      svg.setAttribute("preserveAspectRatio", "none");
-      const el = h("div", { class: "redactLayer" });
-      el.append(svg);
-      layer = { el, svg, geom };
-      this.layers.set(page, layer);
-    }
-    layer.geom = geom;
-    layer.svg.setAttribute("viewBox", `0 0 ${geom.width} ${geom.height}`);
+  private createLayer(geom: PageGeometry): Layer {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("preserveAspectRatio", "none");
+    const el = h("div", { class: "redactLayer" });
+    el.append(svg);
+    return { el, svg, geom };
+  }
+
+  private placeLayer(page: number, layer: Layer, pageEl: HTMLDivElement): void {
     pageEl.append(layer.el);
     this.redraw(page);
   }

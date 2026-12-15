@@ -5,6 +5,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { isTauri, openUrl } from "./platform";
 import { button, h } from "./ui";
 import { compareVersions } from "./version";
+import { store } from "./store";
 
 const REPO = "tarjeiekelund/arkipdf";
 const DAY = 24 * 60 * 60 * 1000;
@@ -37,22 +38,6 @@ export async function latestRelease(): Promise<Release | null> {
   }
 }
 
-const store = {
-  get(k: string): string | null {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
-  set(k: string, v: string): void {
-    try {
-      localStorage.setItem(k, v);
-    } catch {
-      // Uten lagring spør vi bare oftere.
-    }
-  },
-};
 
 /** Sjekker i bakgrunnen ved oppstart. Gjør ingenting uten nett eller utenfor Windows-appen. */
 export async function checkForUpdates(): Promise<void> {

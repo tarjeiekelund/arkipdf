@@ -41,7 +41,9 @@ import { redactPdf, writeRedactMarks, type HiddenInfoOptions, type RedactArea } 
 import { Search } from "./search";
 import { TextEditor } from "./textedit";
 import { loadForRuns, replaceLine, textRuns, type TextLine } from "./textedit-pdf";
-import { busy, button, errorMessage, h, icon, logo, modal, toast } from "./ui";
+import { busy, button, errorMessage, fitBar, h, icon, keepOnOneRow, logo, modal, showPopover, toast } from "./ui";
+import { Toolbar, type ModeName } from "./toolbar";
+import { store } from "./store";
 import { CSS_UNITS, Viewer, type Tool, type ZoomMode } from "./viewer";
 
 /** Et åpent dokument, med egen fane. */
@@ -76,22 +78,6 @@ let current: OpenDoc | null = null;
 let organizer: Organizer | null = null;
 let presentation: Presentation | null = null;
 
-const store = {
-  get(key: string): string | null {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  },
-  set(key: string, value: string): void {
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-      /* ikke kritisk */
-    }
-  },
-};
 
 // ---------- Oppsett av grensesnittet ----------
 
@@ -101,42 +87,20 @@ const measure = new Measure(viewer);
 const markup = new Markup(viewer);
 const textEdit = new TextEditor(viewer);
 const redactor = new Redactor(viewer);
+
+/** Det verktøyene (Mål, Merk, Rediger, Sladd) har felles. Bare ett er åpent om gangen. */
+interface Mode {
+  readonly active: boolean;
+  readonly bar: HTMLElement;
+  close(): void;
+  handleKey(e: KeyboardEvent): boolean;
+}
+
+const modes: Mode[] = [measure, markup, textEdit, redactor];
 const app = document.getElementById("app")!;
 
 const pageInput = h("input", { type: "text", class: "page-input", inputmode: "numeric", "aria-label": "Sidenummer", title: "Gå til side (Ctrl+G)" });
-const pageTotal = h("span", { class: "page-total" });
-const zoomLabel = h("span", { class: "zoom-label" }, "–");
-
-const docButtons: HTMLButtonElement[] = [];
-const docBtn = (b: HTMLButtonElement) => (docButtons.push(b), b);
-
-// Markere tekst eller dra tegningen rundt (håndverktøy).
-const selectBtn = docBtn(button("", "pointer", () => setTool("select"), { title: "Marker tekst (V)", className: "ghost tool" }));
-const handBtn = docBtn(button("", "hand", () => setTool("hand"), { title: "Håndverktøy: dra tegningen rundt (H). Mellomrom eller midtre musetast virker alltid.", className: "ghost tool" }));
-
-// Sidenavigasjon og zoom vises bare når et dokument er åpent.
-const viewControls = h(
-  "span",
-  { class: "view-controls" },
-  docBtn(button("", "search", () => search.open(), { title: "Søk i teksten (Ctrl+F)", className: "ghost" })),
-  docBtn(button("", "sidebar", () => toggleSidebar(), { title: "Vis/skjul miniatyrer (Ctrl+B)", className: "ghost" })),
-  h("span", { class: "page-nav" }, pageInput, pageTotal),
-  h("span", { class: "sep" }),
-  docBtn(button("", "minus", () => viewer.zoomOut(), { title: "Zoom ut (Ctrl+−)", className: "ghost" })),
-  zoomLabel,
-  docBtn(button("", "plus", () => viewer.zoomIn(), { title: "Zoom inn (Ctrl++)", className: "ghost" })),
-  docBtn(button("", "fitWidth", () => setZoom("width"), { title: "Tilpass bredde (Ctrl+3)", className: "ghost" })),
-  docBtn(button("", "fitPage", () => setZoom("page"), { title: "Hel side (Ctrl+2)", className: "ghost" })),
-  docBtn(button("", "rotateRight", () => viewer.rotate(90), { title: "Roter visningen (R, Shift+R mot klokka). Fila endres ikke.", className: "ghost" })),
-  h("span", { class: "sep" }),
-  h("span", { class: "tool-group" }, selectBtn, handBtn),
-  h("span", { class: "sep" }),
-);
-
-const measureBtn = docBtn(button("Mål", "ruler", () => toggleMeasure(), { title: "Mål avstand, lengde og areal (M)", className: "keep-label" }));
-const markupBtn = docBtn(button("Merk", "markup", () => toggleMarkup(), { title: "Marker med sky, pil, tekst og gulmerking (K)", className: "keep-label" }));
-const signBtn = docBtn(button("Signer", "sign", () => void toggleSign(), { title: "Sett inn signaturen din (tegnet eller fra et bilde)", className: "keep-label" }));
-const textEditBtn = docBtn(button("Rediger", "editText", () => toggleTextEdit(), { title: "Rediger tekst i PDF-en (E)", className: "keep-label" }));
+for (const m of modes) keepOnOneRow(m.bar);
 measure.onChange = () => refresh();
 markup.onChange = () => refresh();
 textEdit.onChange = () => refresh();
@@ -145,9 +109,8 @@ redactor.onApply = (areas) => applyRedaction(areas);
 redactor.onMarkForReview = (areas) => markRedactionForReview(areas);
 redactor.onMarksInFile = (doc, n) => {
   if (current?.doc !== doc) return;
-  toast(`Dokumentet har ${n} ${n === 1 ? "område" : "områder"} merket for sladding, men ikke sladdet ennå. Åpne «Sladd» for å se over og låse sladdingen.`);
+  toast(`Dokumentet har forslag til sladding (${n} ${n === 1 ? "område" : "områder"}) som ikke er låst. Åpne «Sladd» for å se over og låse sladdingen.`);
 };
-const redactBtn = docBtn(button("Sladd", "redact", () => toggleRedact(), { title: "Sladd: fjern tekst, bilder og annet for godt", className: "keep-label" }));
 textEdit.onEdit = (line, text) => applyTextEdit(line, text);
 // Tekstkommandoene leses med pdf-lib fra fanens bytes (én gang per versjon av dokumentet).
 let runsDoc: { bytes: Uint8Array; doc: ReturnType<typeof loadForRuns> } | null = null;
@@ -172,17 +135,6 @@ function toggleMarkup(): void {
   markup.toggle();
 }
 
-/** Signering er markering med signaturverktøyet. */
-async function toggleSign(): Promise<void> {
-  if (markup.signing) return markup.close();
-  closeModes(markup);
-  const was = markup.active;
-  markup.open();
-  await markup.useTool("sign");
-  // Avbrutt før det fantes en signatur: tilbake dit vi var.
-  if (!was && !markup.signing) markup.close();
-}
-
 function toggleTextEdit(): void {
   closeModes(textEdit);
   textEdit.toggle();
@@ -193,9 +145,10 @@ function toggleRedact(): void {
   redactor.toggle();
 }
 
+
 /** Lukker de andre verktøyene (bare ett er på om gangen). */
-function closeModes(keep?: { close(): void }): void {
-  for (const m of [measure, markup, textEdit, redactor]) if (m !== keep) m.close();
+function closeModes(keep?: Mode): void {
+  for (const m of modes) if (m !== keep) m.close();
 }
 
 /**
@@ -299,7 +252,7 @@ async function redactionDialog(tab: OpenDoc, n: number): Promise<HiddenInfoOptio
       }
       close();
     };
-    const close = modal(`Sladde ${n} ${n === 1 ? "område" : "områder"}?`, body, [button("Avbryt", null, () => close()), button("Sladd", "redact", ok, { primary: true, className: "danger" })], () =>
+    const close = modal(`Låse sladding av ${n} ${n === 1 ? "område" : "områder"}?`, body, [button("Avbryt", null, () => close()), button("Lås sladding", "lock", ok, { primary: true, className: "danger" })], () =>
       resolve(result),
     );
   });
@@ -419,42 +372,46 @@ const unsavedBar = h("div", { class: "subbar unsaved-bar" }, barTitle, barHint, 
 
 function updateDocBar(): void {
   const t = current;
-  unsavedBar.hidden = !t || !(t.unsaved || t.modified || t.formsDirty);
+  // Det eneste stedet å lagre fra (i tillegg til Ctrl+S): også mål og markeringer.
+  const notes = !!t && (measure.dirty || markup.dirty);
+  unsavedBar.hidden = !t || !(t.unsaved || t.modified || t.formsDirty || notes);
   if (!t || unsavedBar.hidden) return;
-  const onlyForms = t.formsDirty && !t.unsaved && !t.modified;
+  const onlyForms = t.formsDirty && !t.unsaved && !t.modified && !notes;
+  const onlyNotes = notes && !t.unsaved && !t.modified && !t.formsDirty;
   barTitle.textContent = t.unsaved ? "Ikke lagret" : onlyForms ? "Skjema" : "Endret";
   barHint.textContent = t.unsaved
     ? "Dokumentet finnes ikke som fil ennå. Dra sidene i sidepanelet for å endre rekkefølgen, og lagre når det er klart."
     : onlyForms
       ? "Skjemaet er fylt ut. Verdiene skrives til fila først når du lagrer."
-      : "Dokumentet er endret. Endringene skrives til fila først når du lagrer. Ctrl+Z angrer.";
+      : onlyNotes
+        ? `${[measure.dirty && "Målene", markup.dirty && "Markeringene"].filter(Boolean).join(" og ")} skrives til fila når du lagrer.`
+        : "Dokumentet er endret. Endringene skrives til fila først når du lagrer. Ctrl+Z angrer.";
   barFlatten.hidden = !viewer.hasForms;
   barDiscard.title = t.unsaved ? "Lukk uten å lagre" : "Forkast endringene og last fila på nytt";
   barSaveAs.hidden = t.unsaved;
   barSave.querySelector("span")!.textContent = t.unsaved ? "Lagre…" : "Lagre";
 }
 
-const presentBtn = docBtn(button("Presenter", "present", () => void startPresentation(), { title: "Fullskjerm-presentasjon (Ctrl+L)", className: "split-main" }));
-const screenBtn = docBtn(button("", "caret", () => void openScreenMenu(), { title: "Velg skjerm for presentasjonen", className: "split-caret" }));
-
-const toolbar = h(
-  "header",
-  { class: "toolbar" },
-  button("Åpne", "open", () => void openDialog(), { title: "Åpne PDF, eller gjør bilder om til PDF (Ctrl+O)", className: "keep-label" }),
-  button("Slå sammen", "merge", () => startMerge(), { title: "Slå sammen PDF-er og bilder (Ctrl+M)", className: "keep-label" }),
-  h("span", { class: "sep" }),
-  docBtn(button("Sorter sider", "organize", () => startOrganize(), { title: "Endre rekkefølge, roter eller slett sider (Ctrl+K)" })),
-  docBtn(button("Eksporter", "image", () => void startExport(), { title: "Lagre sider som egne PDF-er, som et nytt dokument eller som PNG-bilder (Ctrl+E)" })),
-  docBtn(button("Skriv ut", "print", () => void startPrint(), { title: "Skriv ut (Ctrl+P)" })),
-  docBtn(button("Reduser", "shrink", () => void startShrink(), { title: "Reduser filstørrelse: skaler ned bilder og fjern duplikater" })),
-  measureBtn,
-  markupBtn,
-  signBtn,
-  textEditBtn,
-  redactBtn,
-  h("span", { class: "spacer" }),
-  viewControls,
-  h("span", { class: "split" }, presentBtn, screenBtn),
+const toolbar = new Toolbar(
+  {
+    open: () => void openDialog(),
+    merge: () => startMerge(),
+    organize: () => startOrganize(),
+    exportPages: () => void startExport(),
+    print: () => void startPrint(),
+    shrink: () => void startShrink(),
+    toggleMode: (m) => ({ measure: toggleMeasure, markup: toggleMarkup, textEdit: toggleTextEdit, redact: toggleRedact })[m](),
+    search: () => search.open(),
+    toggleSidebar: () => toggleSidebar(),
+    zoomIn: () => viewer.zoomIn(),
+    zoomOut: () => viewer.zoomOut(),
+    setZoom: (m) => setZoom(m),
+    rotate: () => viewer.rotate(90),
+    setTool: (t) => setTool(t),
+    present: () => void startPresentation(),
+    screenMenu: (anchor) => void openScreenMenu(anchor),
+  },
+  pageInput,
 );
 
 const sidebarList = h("div", { class: "thumb-list" });
@@ -472,30 +429,40 @@ tabBar.addEventListener("pointermove", moveTabDrag);
 tabBar.addEventListener("pointerup", endTabDrag);
 tabBar.addEventListener("pointercancel", endTabDrag);
 tabBar.addEventListener("lostpointercapture", endTabDrag);
-app.append(tabBar, toolbar, h("main", {}, sidebar, content), dropOverlay);
+app.append(tabBar, toolbar.el, h("main", {}, sidebar, content), dropOverlay);
 
 function emptyState(): HTMLElement {
   const shortcuts: Array<[string, string]> = [
     ["Ctrl+O", "Åpne"],
-    ["Ctrl+L", "Presenter i fullskjerm"],
-    ["Ctrl+F", "Søk i teksten"],
-    ["M", "Mål avstand og areal"],
-    ["K", "Marker med sky, pil, tekst og gulmerking"],
-    ["E", "Rediger tekst"],
-    ["Ctrl+P", "Skriv ut"],
-    ["Ctrl+M", "Slå sammen PDF-er"],
-    ["Ctrl+K", "Sorter sider"],
-    ["Ctrl+E", "Eksporter sider (PDF eller PNG)"],
+    ["Ctrl+M", "Slå sammen"],
+    ["Ctrl+L", "Presenter"],
+    ["M", "Mål"],
+    ["K", "Merk"],
+    ["E", "Rediger"],
+    ["Ctrl+F", "Søk"],
   ];
+  const keys = h("div", { class: "start-keys" }, ...shortcuts.map(([k, v]) => h("span", {}, h("kbd", {}, k), v)));
+  const openBtn = button("Åpne PDF…", "open", () => void openDialog(), { primary: true, className: "big" });
+  const recent = recentList();
+  // Med nylige filer står de først; ellers er startsiden en enkel velkomst.
+  if (recent) {
+    return h(
+      "div",
+      { class: "start" },
+      h("div", { class: "start-head" }, h("span", { class: "start-logo", html: logo() }), h("span", { class: "wordmark start-wordmark", "aria-label": "ArkiPDF" }, "Arki", h("span", { class: "wordmark__pdf" }, "PDF")), h("span", { class: "spacer" }), openBtn),
+      recent,
+      h("p", { class: "muted start-drop" }, "Dra PDF-er eller bilder inn i vinduet for å åpne dem."),
+      keys,
+    );
+  }
   return h(
     "div",
     { class: "empty" },
     h("div", { class: "empty-icon", html: logo() }),
     h("h1", { class: "wordmark", "aria-label": "ArkiPDF" }, "Arki", h("span", { class: "wordmark__pdf" }, "PDF")),
     h("p", { class: "muted" }, "Åpne en PDF, eller dra en fil inn i vinduet."),
-    button("Åpne PDF…", "open", () => void openDialog(), { primary: true, className: "big" }),
-    recentList(),
-    h("dl", { class: "shortcuts" }, ...shortcuts.flatMap(([k, v]) => [h("dt", {}, h("kbd", {}, k)), h("dd", {}, v)])),
+    openBtn,
+    keys,
   );
 }
 
@@ -518,7 +485,9 @@ function recentFiles(): Recent[] {
 }
 
 function saveRecent(list: Recent[]): void {
-  store.set("recent", JSON.stringify(list.slice(0, 12)));
+  const kept = list.slice(0, 12);
+  for (const r of list.slice(12)) store.remove(thumbKey(r.path));
+  store.set("recent", JSON.stringify(kept));
 }
 
 function rememberFile(path: string, name: string, page: number): void {
@@ -548,25 +517,59 @@ function recentList(): HTMLElement | null {
   const list = recentFiles().slice(0, 8);
   if (!list.length) return null;
   return h(
-    "div",
-    { class: "recent" },
+    "section",
+    { class: "recent", "aria-label": "Nylig åpnet" },
     h("h2", {}, "Nylig åpnet"),
     h(
       "ul",
       {},
       ...list.map((r) => {
+        const thumb = store.get(thumbKey(r.path));
         const b = h(
           "button",
-          { type: "button", class: "recent-item", title: r.path },
-          h("span", { class: "file-icon", html: icon("file") }),
+          { type: "button", class: "recent-card", title: r.path },
+          h("span", { class: "recent-thumb" }, thumb ? h("img", { src: thumb, alt: "" }) : h("span", { class: "file-icon", html: icon("file") })),
           h("span", { class: "recent-name" }, r.name),
-          h("span", { class: "recent-dir muted" }, dirName(r.path)),
+          h("span", { class: "recent-dir muted" }, `${dirName(r.path).split(/[\\/]/).filter(Boolean).pop() ?? ""} · ${whenText(r.time)}`),
         );
         b.addEventListener("click", () => void openPath(r.path));
         return h("li", {}, b);
       }),
     ),
   );
+}
+
+/** «i dag», «i går» eller datoen. */
+function whenText(time: number): string {
+  const d = new Date(time);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(new Date()) - day(d)) / 86_400_000);
+  if (diff <= 0) return "i dag";
+  if (diff === 1) return "i går";
+  return d.toLocaleDateString("nb-NO", { day: "numeric", month: "short" });
+}
+
+const thumbKey = (path: string) => `thumb:${path}`;
+
+/** Lagrer et lite bilde av første side, til kortet på startsiden. */
+async function rememberThumb(path: string, thumbs: ThumbCache): Promise<void> {
+  if (!isTauri) return;
+  try {
+    const url = await thumbs.get(0);
+    if (!url) return;
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const w = 240;
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = Math.round((img.naturalHeight / img.naturalWidth) * w);
+    c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
+    store.set(thumbKey(path), c.toDataURL("image/jpeg", 0.75));
+    c.width = c.height = 0;
+  } catch {
+    /* ikke kritisk */
+  }
 }
 
 // ---------- Oppdatering av tilstand ----------
@@ -582,6 +585,7 @@ function toggleSidebar(): void {
 function setTool(t: Tool): void {
   viewer.tool = t;
   store.set("tool", t);
+  refresh();
 }
 viewer.tool = store.get("tool") === "hand" ? "hand" : "select";
 
@@ -601,34 +605,22 @@ function setZoom(mode: ZoomMode): void {
 
 function refresh(): void {
   const hasDoc = !!current;
-  for (const b of docButtons) b.disabled = !hasDoc || !!organizer;
-  pageInput.disabled = !hasDoc || !!organizer;
   sidebar.hidden = !hasDoc || !sidebarVisible || !!organizer;
-  viewControls.hidden = !hasDoc || !!organizer;
+  const active: ModeName | null = measure.active ? "measure" : markup.active ? "markup" : textEdit.active ? "textEdit" : redactor.active ? "redact" : null;
+  toolbar.pageCount = viewer.pageCount;
+  toolbar.update({ hasDoc, busy: !!organizer, active, tool: viewer.tool, sidebarVisible, zoomPercent: viewer.zoomPercent });
   const tab = hasOutline ? sidebarTab : "pages";
   sidebarTabs.hidden = !hasOutline;
   sidebarList.hidden = tab !== "pages";
   outlineList.hidden = tab !== "outline";
   tabPages.classList.toggle("active", tab === "pages");
   tabOutline.classList.toggle("active", tab === "outline");
-  selectBtn.classList.toggle("active", viewer.tool === "select");
-  handBtn.classList.toggle("active", viewer.tool === "hand");
-  measureBtn.classList.toggle("active", measure.active);
-  markupBtn.classList.toggle("active", markup.active && !markup.signing);
-  signBtn.classList.toggle("active", markup.signing);
-  textEditBtn.classList.toggle("active", textEdit.active);
-  redactBtn.classList.toggle("active", redactor.active);
   updateDocBar();
+  for (const m of modes) fitBar(m.bar);
   renderTabs();
   if (hasDoc) {
     if (document.activeElement !== pageInput) pageInput.value = String(viewer.current + 1);
-    pageTotal.textContent = `av ${viewer.pageCount}`;
-    zoomLabel.textContent = `${viewer.zoomPercent} %`;
-  } else {
-    pageInput.value = "";
-    pageTotal.textContent = "";
-    zoomLabel.textContent = "–";
-  }
+  } else pageInput.value = "";
   highlightThumb();
 }
 
@@ -1013,7 +1005,10 @@ async function openPath(path: string, opts: OpenOptions = {}): Promise<void> {
     }
     current = tab;
     watchForms(tab);
-    if (!unsaved) rememberFile(path, file.name, page);
+    if (!unsaved) {
+      rememberFile(path, file.name, page);
+      void rememberThumb(path, tab.thumbs);
+    }
     await updateTitle();
     showCurrent();
   } catch (e) {
@@ -1269,7 +1264,7 @@ async function startPresentation(): Promise<void> {
 }
 
 /** Liten meny under pilen ved «Presenter»: velg hvilken skjerm det skal vises på. */
-async function openScreenMenu(): Promise<void> {
+async function openScreenMenu(anchor: HTMLElement): Promise<void> {
   document.querySelector(".popover")?.remove();
   const screens = await listScreens().catch(() => []);
   const wanted = store.get("presentScreen");
@@ -1292,35 +1287,13 @@ async function openScreenMenu(): Promise<void> {
     ...screens.filter((x) => !x.current).map((x) => item(x.label, x.id, x.id === chosen)),
     screens.length <= 1 ? h("div", { class: "popover-note muted" }, isTauri ? "Bare én skjerm er tilkoblet. Koble til projektoren som «Utvid skjerm» (Windows+P) for å velge den her." : "Skjermvalg finnes i Windows-appen.") : null,
   );
-  const r = screenBtn.getBoundingClientRect();
+  const r = anchor.getBoundingClientRect();
   menu.style.top = `${r.bottom + 6}px`;
   menu.style.right = `${window.innerWidth - r.right}px`;
   const close = showPopover(menu);
 }
 
 /** Viser en liten meny som lukkes ved klikk utenfor eller Esc. Gir tilbake funksjonen som lukker den. */
-function showPopover(menu: HTMLElement): () => void {
-  document.querySelector(".popover")?.remove();
-  document.body.append(menu);
-  const close = () => {
-    menu.remove();
-    document.removeEventListener("mousedown", outside, true);
-    document.removeEventListener("keydown", esc, true);
-  };
-  const outside = (e: MouseEvent) => {
-    if (!menu.contains(e.target as Node)) close();
-  };
-  const esc = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      close();
-    }
-  };
-  document.addEventListener("mousedown", outside, true);
-  document.addEventListener("keydown", esc, true);
-  (menu.querySelector(".popover-item:not(:disabled)") as HTMLElement | null)?.focus();
-  return close;
-}
 
 // ---------- Sorter sider ----------
 
@@ -1706,21 +1679,9 @@ window.addEventListener("keydown", (e) => {
       return void undoPages();
     }
   }
-  // Måling har egne taster (D/L/A, Enter, Esc, Delete …).
-  if (measure.active && current && !typing(e.target) && measure.handleKey(e)) {
-    e.preventDefault();
-    return;
-  }
-  // Markering likeså (S/P/T, Esc, Delete, Ctrl+Z).
-  if (markup.active && current && !typing(e.target) && markup.handleKey(e)) {
-    e.preventDefault();
-    return;
-  }
-  if (textEdit.active && current && !typing(e.target) && textEdit.handleKey(e)) {
-    e.preventDefault();
-    return;
-  }
-  if (redactor.active && current && !typing(e.target) && redactor.handleKey(e)) {
+  // Verktøyet som er åpent, har egne taster (verktøyvalg, Enter, Esc, Delete, Ctrl+Z …).
+  const mode = modes.find((m) => m.active);
+  if (mode && current && !typing(e.target) && mode.handleKey(e)) {
     e.preventDefault();
     return;
   }
