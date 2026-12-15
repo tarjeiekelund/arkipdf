@@ -1859,12 +1859,29 @@ input.range {
   cursor: crosshair;
 }
 
-.viewer.redacting .textLayer,
 .viewer.redacting .linkLayer,
 .viewer.redacting .linkLayer a,
 .viewer.redacting .formLayer section {
   pointer-events: none;
   user-select: none;
+}
+
+/* Sladd: tekst kan merkes (bare selve teksten; drar man fra tomt område, merkes et område). */
+.viewer.redacting .page {
+  user-select: none;
+}
+
+.viewer.redacting .textLayer {
+  pointer-events: none;
+  user-select: text;
+}
+
+.viewer.redacting .textLayer span {
+  pointer-events: auto;
+}
+
+.viewer.redacting .textLayer ::selection {
+  background: rgb(0 0 0 / 0.35);
 }
 
 .redactLayer {

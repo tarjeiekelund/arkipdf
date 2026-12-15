@@ -7,6 +7,7 @@
 import type { Pt } from "./measure-math";
 import type { PDFDocumentProxy } from "./pdf";
 import { readRedactMarks, type Rect, type RedactArea } from "./redact-pdf";
+import { selectionQuads } from "./textselect";
 import { button, h, toast } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
 
@@ -32,6 +33,8 @@ export class Redactor {
   private selected: number | null = null;
   private layers = new Map<number, Layer>();
   private drawing: { page: number; a: Pt; b: Pt; x: number; y: number } | null = null;
+  /** Musa er trykket ned på tekst (tekst merkes). */
+  private textPress = false;
   private toolBefore: "select" | "hand" = "select";
   /** Merkingene slik de står i fila som sladdemerker (for å se om de er endret). */
   private fileMarks = new WeakMap<PDFDocumentProxy, string>();
@@ -61,7 +64,7 @@ export class Redactor {
       title: "Lagre merkingene i fila uten å sladde, så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro)",
     });
     this.status = h("span", { class: "measure-hint redact-status" });
-    this.hint = h("span", { class: "measure-hint muted" }, "Dra over det som skal sladdes · klikk en merking og trykk Delete for å fjerne den");
+    this.hint = h("span", { class: "measure-hint muted" }, "Merk teksten, eller dra over et område · klikk en merking og trykk Delete for å fjerne den");
     this.bar = h(
       "div",
       { class: "subbar redact-bar", hidden: true },
@@ -269,17 +272,25 @@ export class Redactor {
     el.addEventListener("pointerdown", (e) => {
       if (!this.active || e.button !== 0 || this.viewer.panKeyHeld || this.viewer.tool === "hand") return;
       if (!(e.target as HTMLElement).closest(".page")) return;
-      e.preventDefault();
-      el.focus({ preventScroll: true });
       const hit = this.hitPage(e);
       if (!hit) return;
       const mark = [...this.marks].reverse().find((m) => m.page === hit.page && hit.p[0] >= m.rect[0] && hit.p[0] <= m.rect[2] && hit.p[1] >= m.rect[1] && hit.p[1] <= m.rect[3]);
+      // På tekst: la nettleseren merke teksten; den merkes for sladding når musa slippes.
+      const onText = !mark && !!(e.target as HTMLElement).closest(".textLayer span");
+      if (!onText) e.preventDefault();
+      el.focus({ preventScroll: true });
       if (mark) {
         this.selected = mark.id;
         this.redrawAll();
         return;
       }
       this.selected = null;
+      if (onText) {
+        this.redrawAll();
+        this.textPress = true;
+        return;
+      }
+      window.getSelection()?.removeAllRanges();
       this.drawing = { page: hit.page, a: hit.p, b: hit.p, x: e.clientX, y: e.clientY };
       el.setPointerCapture(e.pointerId);
     });
@@ -293,11 +304,42 @@ export class Redactor {
     el.addEventListener("pointerup", (e) => {
       const d = this.drawing;
       this.drawing = null;
+      if (this.active && this.textPress) {
+        this.textPress = false;
+        // Utvalget er ferdig når musa slippes (også ved dobbeltklikk på et ord).
+        setTimeout(() => this.markSelection());
+      }
       if (!this.active || !d) return;
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) {
         this.add(d.page, [Math.min(d.a[0], d.b[0]), Math.min(d.a[1], d.b[1]), Math.max(d.a[0], d.b[0]), Math.max(d.a[1], d.b[1])]);
       } else this.redraw(d.page);
     });
+  }
+
+  /** Merker teksten som er merket i dokumentet for sladding, én merking per linje. */
+  private markSelection(): void {
+    if (!this.active) return;
+    const found = selectionQuads(this.viewer.el, (page) => this.layers.get(page) ?? null);
+    if (!found.length) return;
+    window.getSelection()?.removeAllRanges();
+    const added: Mark[] = [];
+    for (const { page, points } of found) {
+      for (let i = 0; i + 3 < points.length; i += 4) {
+        const q = points.slice(i, i + 4);
+        const xs = q.map((p) => p[0]);
+        const ys = q.map((p) => p[1]);
+        const r: Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        // Litt luft over og under linja, så aksenter og descendere dekkes av den svarte boksen.
+        // Tegnene fjernes etter midtpunktet sitt, så nabotegnene på linja blir ikke tatt med.
+        const vertical = Math.abs(q[1][0] - q[0][0]) < Math.abs(q[1][1] - q[0][1]);
+        const pad = 0.12 * (vertical ? r[2] - r[0] : r[3] - r[1]);
+        const rect: Rect = vertical ? [r[0] - pad, r[1], r[2] + pad, r[3]] : [r[0], r[1] - pad, r[2], r[3] + pad];
+        added.push({ id: this.nextId++, page, rect });
+      }
+    }
+    this.marks = [...this.marks, ...added];
+    this.redrawAll();
+    this.refreshBar();
   }
 
   private hitPage(e: MouseEvent, onPage?: number): { page: number; p: Pt } | null {
