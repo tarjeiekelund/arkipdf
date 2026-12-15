@@ -365,8 +365,15 @@ at repoet er offentlig; ellers skjer det ingenting. Uten nett merkes den ikke.
 ```
 .
 ├── src/             grensesnitt (TypeScript, uten rammeverk)
-│   ├── main.ts      oppstart, faner, lagring, tastatursnarveier
+│   ├── main.ts      oppstart, åpning av dokumenter, faner, sideendringer, eksport
+│   ├── app.ts       det delene deler: et åpent dokument, verktøy, hovedprogrammet
 │   ├── toolbar.ts   verktøylinja: fil, verktøy og visning, Dokument- og zoommenyen
+│   ├── tabs.ts      fanelinja: bytte, dra, lukke, åpne i nytt vindu
+│   ├── sidebar.ts   sidepanelet: miniatyrer, dra sider, bokmerker
+│   ├── saving.ts    lagring, linja «Endret», låst kopi og forkasting
+│   ├── keyboard.ts  hurtigtaster
+│   ├── recent.ts    nylig åpnede filer og startsiden
+│   ├── redaction-flow.ts låsing av sladding og lagring til vurdering
 │   ├── overlay.ts   lagene over sidene som verktøyene tegner i, og musa i PDF-punkter
 │   ├── store.ts     innstillinger som huskes mellom øktene
 │   ├── viewer.ts    kontinuerlig sidevisning, skarp dyp zoom, håndverktøy
