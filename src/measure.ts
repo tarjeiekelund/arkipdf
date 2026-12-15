@@ -40,6 +40,8 @@ import type { PDFDocumentProxy } from "./pdf";
 import { SnapIndex, type SnapHit } from "./snap";
 import { button, h, modal, toast } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
+import { store } from "./store";
+import { PageOverlays } from "./overlay";
 
 export type MeasureKind = "distance" | "length" | "area" | "circle";
 /** Verktøyene: rektangel tegnes med tre klikk og blir et vanlig areal. */
@@ -178,22 +180,6 @@ const PALETTE: Array<[string, string]> = [
   ["#495057", "Grå"],
 ];
 
-const store = {
-  get(k: string): string | null {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
-  set(k: string, v: string): void {
-    try {
-      localStorage.setItem(k, v);
-    } catch {
-      /* ikke kritisk */
-    }
-  },
-};
 
 export class Measure {
   readonly bar: HTMLDivElement;
@@ -213,7 +199,10 @@ export class Measure {
   private cursor: { page: number; p: Pt } | null = null;
   /** Forhåndsvisning mens en dialog er åpen (forskyving, rotasjon). */
   private ghost: { page: number; points: Pt[]; closed: boolean; color: string } | null = null;
-  private layers = new Map<number, Layer>();
+  private readonly ov: PageOverlays<Layer>;
+  private get layers(): Map<number, Layer> {
+    return this.ov.layers;
+  }
   private toolBefore: "select" | "hand" = "select";
   private down: { x: number; y: number } | null = null;
   /**
@@ -246,7 +235,6 @@ export class Measure {
   }
   /** Lagrer dokumentet (hovedprogrammet skriver mål og markeringer sammen). */
   onSave: (() => Promise<unknown>) | null = null;
-  private saveBtn: HTMLButtonElement;
   private toolButtons: Record<Tool, HTMLButtonElement>;
   private colorSwatch: HTMLSpanElement;
   private scaleSelect: HTMLSelectElement;
@@ -260,6 +248,8 @@ export class Measure {
   onChange: () => void = () => {};
 
   constructor(private readonly viewer: Viewer) {
+    // Laget over hver side (se overlay.ts).
+    this.ov = new PageOverlays<Layer>(viewer, { create: (_page, geom) => this.createLayer(geom), attach: (page, layer, pageEl) => this.placeLayer(page, layer, pageEl) });
     const toolBtn = (t: Tool, iconName: string, key: string) =>
       button(TOOL_NAMES[t], iconName, () => this.setTool(t), { title: `${TOOL_NAMES[t]} (${key})`, className: "ghost tool" });
     this.toolButtons = {
@@ -285,7 +275,7 @@ export class Measure {
       store.set("measureSnap", this.snapOn ? "1" : "0");
       this.showMarker(null);
     });
-    this.hint = h("span", { class: "measure-hint muted" });
+    this.hint = h("span", { class: "mode-hint" });
 
     // Farge: gjelder nye mål, og valgt mål.
     this.colorSwatch = h("span", { class: "m-swatch" });
@@ -330,7 +320,6 @@ export class Measure {
     this.list = h("ol", { class: "measure-list" });
     this.totals = h("div", { class: "measure-totals" });
     this.count = h("span", {});
-    this.saveBtn = button("Lagre", "save", () => void this.save(), { title: "Lagre målene i PDF-fila (Ctrl+S)", className: "save-btn" });
     this.panel = h(
       "div",
       { class: "measure-panel", hidden: true },
@@ -338,7 +327,6 @@ export class Measure {
         "header",
         {},
         h("strong", {}, "Mål ", this.count),
-        this.saveBtn,
         button("", "copy", () => void this.copyTable(), { title: "Kopier som tabell (lim inn i Excel)", className: "ghost" }),
         button("", "trash", () => this.clearAll(), { title: "Fjern alle mål", className: "ghost" }),
       ),
@@ -347,7 +335,6 @@ export class Measure {
     );
 
     this.setupPointer();
-    viewer.onPageRendered = (page, pageEl, geom) => this.attach(page, pageEl, geom);
     this.setTool(this.tool);
   }
 
@@ -861,27 +848,7 @@ export class Measure {
 
   /** Siden og PDF-punktet under musepekeren (eller på en gitt side, f.eks. mens man drar). */
   private hitPage(e: MouseEvent, onPage?: number): { page: number; p: Pt } | null {
-    let page: number;
-    let box: Element;
-    if (onPage !== undefined) {
-      const l = this.layers.get(onPage);
-      if (!l || !l.el.isConnected) return null;
-      page = onPage;
-      box = l.el;
-    } else {
-      const pageEl = (e.target as HTMLElement).closest(".page") as HTMLElement | null;
-      if (!pageEl) return null;
-      page = Number(pageEl.dataset.index);
-      box = pageEl;
-    }
-    const layer = this.layers.get(page);
-    if (!layer) return null;
-    const r = box.getBoundingClientRect();
-    const g = layer.geom;
-    const vx = ((e.clientX - r.left) / r.width) * g.width;
-    const vy = ((e.clientY - r.top) / r.height) * g.height;
-    const [x, y] = g.convertToPdfPoint(vx, vy) as number[];
-    return { page, p: [x, y] };
+    return this.ov.hit(e, onPage);
   }
 
   /**
@@ -965,9 +932,7 @@ export class Measure {
 
   /** PDF-punkter per skjermpiksel på en side (for toleranser). */
   private pointsPerPixel(page: number): number {
-    const layer = this.layers.get(page);
-    if (!layer || !layer.el.isConnected) return 1;
-    return layer.geom.width / (layer.el.getBoundingClientRect().width || 1);
+    return this.ov.pointsPerPixel(page);
   }
 
   // ---------- Tegning av nye mål ----------
@@ -1488,9 +1453,6 @@ export class Measure {
   private refreshSaveState(): void {
     this.count.textContent = this.s.items.length ? `(${this.s.items.length})` : "";
     this.panel.hidden = !this.active || (this.s.items.length === 0 && !this.dirty);
-    this.saveBtn.disabled = !this.dirty;
-    this.saveBtn.classList.toggle("primary", this.dirty);
-    this.saveBtn.title = this.dirty ? "Lagre målene i PDF-fila (Ctrl+S)" : "Målene er lagret i fila";
   }
 
   private refreshPanel(): void {
@@ -1630,20 +1592,17 @@ export class Measure {
   // ---------- Tegning på sidene ----------
 
   /** Kalles hver gang visningen har tegnet en side. */
-  private attach(page: number, pageEl: HTMLDivElement, geom: PageGeometry): void {
-    let layer = this.layers.get(page);
-    if (!layer) {
-      const svg = document.createElementNS(SVG, "svg");
-      svg.setAttribute("preserveAspectRatio", "none");
-      const labels = h("div", { class: "measure-labels" });
-      const marker = h("div", { class: "snap-marker" });
-      const el = h("div", { class: "measureLayer" });
-      el.append(svg, labels, marker);
-      layer = { el, svg, labels, marker, geom };
-      this.layers.set(page, layer);
-    }
-    layer.geom = geom;
-    layer.svg.setAttribute("viewBox", `0 0 ${geom.width} ${geom.height}`);
+  private createLayer(geom: PageGeometry): Layer {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("preserveAspectRatio", "none");
+    const labels = h("div", { class: "measure-labels" });
+    const marker = h("div", { class: "snap-marker" });
+    const el = h("div", { class: "measureLayer" });
+    el.append(svg, labels, marker);
+    return { el, svg, labels, marker, geom };
+  }
+
+  private placeLayer(page: number, layer: Layer, pageEl: HTMLDivElement): void {
     pageEl.append(layer.el);
     this.redraw(page);
   }
@@ -1654,7 +1613,7 @@ export class Measure {
   }
 
   private toView(layer: Layer, p: Pt): Pt {
-    return layer.geom.convertToViewportPoint(p[0], p[1]) as Pt;
+    return this.ov.toView(layer, p);
   }
 
   private place(layer: Layer, el: HTMLElement, p: Pt): void {

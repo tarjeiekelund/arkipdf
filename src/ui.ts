@@ -29,7 +29,10 @@ const paths: Record<string, string> = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
   print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
-  shrink: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
+  export: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 18v-7M9 14l3-3 3 3"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  more: '<circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/>',
+  shrink: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 10v7M9 14l3 3 3-3"/>',
   markup: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
   cloud: '<path d="M7 18a4 4 0 0 1-.9-7.9A5.5 5.5 0 0 1 16.8 8 4.5 4.5 0 0 1 17 18z"/>',
   arrow: '<path d="M5 19 19 5"/><path d="M10 5h9v9"/>',
@@ -166,3 +169,46 @@ export function busy(message: string): { update: (msg: string, fraction?: number
 
 /** Venter én frame – lar nettleseren tegne fremdrift mellom tunge steg. */
 export const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+
+/** Viser en meny (`.popover`), og lukker den ved klikk utenfor eller Esc. Gir en funksjon som lukker den. */
+export function showPopover(menu: HTMLElement): () => void {
+  document.querySelector(".popover")?.remove();
+  document.body.append(menu);
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("mousedown", outside, true);
+    document.removeEventListener("keydown", esc, true);
+  };
+  const outside = (e: MouseEvent) => {
+    if (!menu.contains(e.target as Node)) close();
+  };
+  const esc = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("mousedown", outside, true);
+  document.addEventListener("keydown", esc, true);
+  (menu.querySelector(".popover-item:not(:disabled)") as HTMLElement | null)?.focus();
+  return close;
+}
+
+/**
+ * Holder en verktøylinje på én rad: får ikke alt plass, skjules først teksten på
+ * verktøyknappene (`compact`, ikonene og verktøytipsene står igjen), så
+ * etikettene på feltene (`tight`). Kalles når linja eller innholdet endres.
+ */
+export function fitBar(bar: HTMLElement): void {
+  if (bar.hidden) return;
+  bar.classList.remove("compact", "tight");
+  const over = () => bar.scrollWidth > bar.clientWidth + 1;
+  if (!over()) return;
+  bar.classList.add("compact");
+  if (over()) bar.classList.add("tight");
+}
+
+/** Følger med på størrelsen og holder linja på én rad (se `fitBar`). */
+export function keepOnOneRow(bar: HTMLElement): void {
+  new ResizeObserver(() => fitBar(bar)).observe(bar);
+}

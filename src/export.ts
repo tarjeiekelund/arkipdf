@@ -3,6 +3,7 @@ import { splitPages, extractPages } from "./edit";
 import { parsePageRange, renderPageToCanvas, type PDFDocumentProxy } from "./pdf";
 import { baseName, confirmDialog, dirName, existingFiles, joinPath, pickFolder, writeFile } from "./platform";
 import { busy, button, errorMessage, h, modal, nextFrame, toast } from "./ui";
+import { store } from "./store";
 
 /** Største bilde per side (piksler); ca. 480 MB minne under tegning. */
 const EXPORT_MAX_PIXELS = 120_000_000;
@@ -29,13 +30,8 @@ export interface ExportOptions {
 const FORMAT_KEY = "exportFormat";
 
 function rememberedFormat(): ExportFormat {
-  try {
-    const f = localStorage.getItem(FORMAT_KEY);
-    if (f === "pdf-split" || f === "pdf-one" || f === "png") return f;
-  } catch {
-    /* ikke kritisk */
-  }
-  return "pdf-split";
+  const f = store.get(FORMAT_KEY);
+  return f === "pdf-split" || f === "pdf-one" || f === "png" ? f : "pdf-split";
 }
 
 export function openExportDialog(o: ExportOptions): void {
@@ -117,11 +113,7 @@ export function openExportDialog(o: ExportOptions): void {
       return;
     }
     const f = format();
-    try {
-      localStorage.setItem(FORMAT_KEY, f);
-    } catch {
-      /* ikke kritisk */
-    }
+    store.set(FORMAT_KEY, f);
     if (f === "pdf-one") {
       started = true;
       close();

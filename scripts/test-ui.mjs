@@ -1,0 +1,154 @@
+// Røyktest av grensesnittet i en ekte nettleser: npm run test:ui
+//
+// Starter Vite, åpner appen i Chromium (Playwright) og sjekker at verktøylinja og
+// linjene til verktøyene får plass på én rad i vanlige vindusbredder, at menyene
+// virker, og at gulmerking og sladding fungerer fra start til slutt.
+// Krever Playwright med Chromium (npx playwright install chromium).
+import { createServer } from "vite";
+import { PDFDocument, StandardFonts } from "pdf-lib";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+// Playwright i prosjektet, ellers en som er installert globalt (NODE_PATH).
+let chromium;
+try {
+  ({ chromium } = await import("playwright"));
+} catch {
+  try {
+    ({ chromium } = createRequire(import.meta.url)("playwright"));
+  } catch {
+    console.error("test:ui trenger Playwright: npm i -D playwright && npx playwright install chromium");
+    process.exit(1);
+  }
+}
+
+// Et lite dokument med tekst å gulmerke og sladde.
+const dir = mkdtempSync(join(tmpdir(), "arkipdf-ui-"));
+const file = join(dir, "test.pdf");
+{
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([595, 842]);
+  ["Beskrivelse av endringer i tegningssettet", "Tilbudssum 1 250 000 kr eks. mva.", "Dør D12 er endret fra 900 til 1000 mm."].forEach((t, i) =>
+    page.drawText(t, { x: 60, y: 760 - i * 24, size: 14, font }),
+  );
+  writeFileSync(file, await doc.save());
+}
+
+const server = await createServer({ server: { port: 5199, strictPort: false }, logLevel: "error" });
+await server.listen();
+const url = server.resolvedUrls.local[0];
+const browser = await chromium.launch();
+const errors = [];
+const failures = [];
+const check = async (name, fn) => {
+  try {
+    await fn();
+  } catch (e) {
+    failures.push(`${name}: ${e.message}`);
+  }
+};
+
+async function openApp(width) {
+  const page = await browser.newPage({ viewport: { width, height: 820 } });
+  page.on("pageerror", (e) => errors.push(`${width}: ${e.message}`));
+  await page.goto(url);
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.click('.empty button:has-text("Åpne PDF")')]);
+  await chooser.setFiles(file);
+  await page.waitForSelector(".textLayer span");
+  await page.waitForTimeout(300);
+  return page;
+}
+
+const spans = (page) =>
+  page.$$eval(".textLayer span", (els) => els.map((e) => ({ t: e.textContent, ...e.getBoundingClientRect().toJSON() })).filter((s) => s.t.trim()));
+
+try {
+  for (const width of [1440, 1366, 1100]) {
+    const page = await openApp(width);
+    await check(`${width}: verktøylinja får plass`, async () => {
+      const outside = await page.evaluate(() =>
+        [...document.querySelectorAll(".toolbar button, .toolbar input")].filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.title || e.textContent),
+      );
+      assert.deepEqual(outside, []);
+    });
+    for (const [key, name] of [["m", "Mål"], ["k", "Merk"], ["e", "Rediger"]]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(200);
+      await check(`${width}: ${name} står på én rad`, async () => {
+        const bar = await page.evaluate(() => {
+          const b = [...document.querySelectorAll(".subbar:not([hidden])")].find((x) => !x.classList.contains("unsaved-bar"));
+          return b && { h: b.getBoundingClientRect().height, over: b.scrollWidth > b.clientWidth + 1 };
+        });
+        assert.ok(bar, "linja vises");
+        assert.ok(bar.h < 60 && !bar.over, JSON.stringify(bar));
+      });
+      await check(`${width}: ${name} har hjelpetekst nederst`, async () => {
+        assert.ok(await page.isVisible(".subbar:not([hidden]) .mode-hint"));
+      });
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+    }
+    await page.close();
+  }
+
+  const page = await openApp(1366);
+  await check("Dokument-menyen", async () => {
+    await page.click(".tb-doc");
+    const items = await page.$$eval(".popover .pi-label", (els) => els.map((e) => e.textContent));
+    assert.deepEqual(items, ["Sorter sider", "Eksporter sider…", "Reduser filstørrelse…", "Skriv ut…"]);
+    await page.keyboard.press("Escape");
+  });
+  await check("Zoommenyen: hel side", async () => {
+    await page.click(".zoom-btn");
+    await page.click('.popover .popover-item:has-text("Hel side")');
+    await page.waitForTimeout(300);
+    assert.ok(!(await page.isVisible(".popover")));
+  });
+  await check("Gulmerking fra knappene ved merket tekst", async () => {
+    const s = (await spans(page)).find((x) => x.t.startsWith("Beskrivelse"));
+    await page.mouse.move(s.left + 2, s.top + s.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(s.right - 2, s.top + s.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForSelector(".text-popup:not([hidden])");
+    await page.click(".text-popup .swatch >> nth=0");
+    await page.waitForTimeout(200);
+    assert.equal(await page.$$eval(".highlightLayer path", (e) => e.length), 1);
+    assert.ok(await page.isVisible(".unsaved-bar"), "linja «Endret» viser at noe er ulagret");
+  });
+  await check("Sladding av merket tekst", async () => {
+    await page.click('.tb-modes button:has-text("Sladd")');
+    // Linja gjør dokumentvinduet lavere, og «Hel side» tegner siden på nytt.
+    await page.waitForTimeout(900);
+    const s = (await spans(page)).find((x) => x.t.startsWith("Tilbudssum"));
+    // Dra over beløpet.
+    await page.mouse.move(s.left + s.width * 0.36, s.top + s.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(s.right - 2, s.top + s.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    assert.ok((await page.$$eval(".redact-mark", (e) => e.length)) >= 1, "området er valgt");
+    await page.click(".redact-bar .danger");
+    await page.waitForSelector(".modal");
+    await page.click('.modal footer button:has-text("Lås sladding")');
+    await page.waitForTimeout(1200);
+    const text = (await spans(page)).map((x) => x.t).join(" ");
+    assert.ok(!text.includes("250"), text);
+    assert.ok(text.includes("Tilbudssum"), text);
+  });
+  await page.close();
+} finally {
+  await browser.close();
+  await server.close();
+}
+
+if (errors.length) failures.push(...errors.map((e) => `feil på siden: ${e}`));
+if (failures.length) {
+  console.error(failures.join("\n"));
+  process.exit(1);
+}
+console.log("grensesnitt: OK");

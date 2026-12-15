@@ -40,6 +40,8 @@ import {
 } from "./markup-pdf";
 import { editSignature, loadSignature, signatureUrl } from "./signature";
 import { selectionQuads } from "./textselect";
+import { PageOverlays } from "./overlay";
+import { store } from "./store";
 import { button, h, icon, toast } from "./ui";
 import type { PageGeometry, Viewer } from "./viewer";
 
@@ -119,22 +121,6 @@ function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<strin
   return el;
 }
 
-const store = {
-  get(k: string): string | null {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
-  set(k: string, v: string): void {
-    try {
-      localStorage.setItem(k, v);
-    } catch {
-      /* ikke kritisk */
-    }
-  },
-};
 
 function storedColor(group: ColorGroup): MarkupColor {
   const c = store.get(STORE_KEYS[group]) as MarkupColor | null;
@@ -157,7 +143,10 @@ export class Markup {
   };
   private s: MarkupDoc = newMarkupDoc();
   private nextId = 1;
-  private layers = new Map<number, Layer>();
+  private readonly ov: PageOverlays<Layer>;
+  private get layers(): Map<number, Layer> {
+    return this.ov.layers;
+  }
   private toolBefore: "select" | "hand" = "select";
   /** Ny sky eller pil som dras opp. */
   private drawing: { page: number; a: Pt; b: Pt; x: number; y: number } | null = null;
@@ -176,7 +165,6 @@ export class Markup {
   private toolButtons: Record<MarkupKind, HTMLButtonElement>;
   private swatches: Record<MarkupColor, HTMLButtonElement>;
   private hint: HTMLSpanElement;
-  private saveBtn: HTMLButtonElement;
   private changeSignBtn: HTMLButtonElement;
   private lockBtn: HTMLButtonElement;
 
@@ -187,6 +175,8 @@ export class Markup {
   onSaveLocked: (() => Promise<unknown>) | null = null;
 
   constructor(private readonly viewer: Viewer) {
+    // Laget over hver side (se overlay.ts).
+    this.ov = new PageOverlays<Layer>(viewer, { create: (_page, geom) => this.createLayer(geom), attach: (page, layer, pageEl) => this.placeLayer(page, layer, pageEl) });
     const toolBtn = (k: MarkupKind, iconName: string) =>
       button(TOOL_NAMES[k], iconName, () => this.setTool(k), { title: `${TOOL_NAMES[k]} (${TOOL_KEYS[k]})`, className: "ghost tool" });
     this.toolButtons = {
@@ -205,8 +195,7 @@ export class Markup {
       return b;
     };
     this.swatches = Object.fromEntries((Object.keys(COLORS) as MarkupColor[]).map((c) => [c, swatch(c)])) as Record<MarkupColor, HTMLButtonElement>;
-    this.hint = h("span", { class: "measure-hint muted" });
-    this.saveBtn = button("Lagre", "save", () => void this.save(), { title: "Lagre markeringene i PDF-fila (Ctrl+S)", className: "save-btn" });
+    this.hint = h("span", { class: "mode-hint" });
     this.changeSignBtn = button("Endre signatur…", null, () => void this.changeSignature(), { title: "Tegn signaturen på nytt, eller hent den fra et bilde", className: "ghost" });
     this.lockBtn = button("Lagre låst kopi…", null, () => void this.saveLocked(), {
       title: "Lagre en kopi der signaturene er en del av siden og ikke kan flyttes eller slettes (f.eks. før dokumentet sendes)",
@@ -225,7 +214,6 @@ export class Markup {
       h("span", { class: "spacer" }),
       this.hint,
       this.lockBtn,
-      this.saveBtn,
       button("", "close", () => this.close(), { title: "Avslutt markering (Esc)", className: "ghost" }),
     );
     this.list = h("ol", { class: "measure-list" });
@@ -244,11 +232,6 @@ export class Markup {
     this.setupPointer();
     this.popup = this.buildPopup();
     this.setupSelectionPopup();
-    const prev = viewer.onPageRendered;
-    viewer.onPageRendered = (page, pageEl, geom) => {
-      prev?.(page, pageEl, geom);
-      this.attach(page, pageEl, geom);
-    };
     this.setTool(this.tool);
   }
 
@@ -439,9 +422,6 @@ export class Markup {
   }
 
   private refreshBar(): void {
-    this.saveBtn.disabled = !this.s.dirty;
-    this.saveBtn.classList.toggle("primary", this.s.dirty);
-    this.saveBtn.title = this.s.dirty ? "Lagre markeringene i PDF-fila (Ctrl+S)" : "Markeringene er lagret i fila";
     this.changeSignBtn.hidden = this.tool !== "sign";
     this.lockBtn.hidden = !this.s.items.some((m) => m.kind === "sign");
     let t: string;
@@ -835,31 +815,11 @@ export class Markup {
 
   /** Siden og PDF-punktet under musepekeren (eller på en gitt side, f.eks. mens man drar). */
   private hitPage(e: MouseEvent, onPage?: number): { page: number; p: Pt } | null {
-    let page: number;
-    let box: Element;
-    if (onPage !== undefined) {
-      const l = this.layers.get(onPage);
-      if (!l || !l.el.isConnected) return null;
-      page = onPage;
-      box = l.el;
-    } else {
-      const pageEl = (e.target as HTMLElement).closest(".page") as HTMLElement | null;
-      if (!pageEl) return null;
-      page = Number(pageEl.dataset.index);
-      box = pageEl;
-    }
-    const layer = this.layers.get(page);
-    if (!layer) return null;
-    const r = box.getBoundingClientRect();
-    const g = layer.geom;
-    const [x, y] = g.convertToPdfPoint(((e.clientX - r.left) / r.width) * g.width, ((e.clientY - r.top) / r.height) * g.height) as number[];
-    return { page, p: [x, y] };
+    return this.ov.hit(e, onPage);
   }
 
   private pointsPerPixel(page: number): number {
-    const layer = this.layers.get(page);
-    if (!layer || !layer.el.isConnected) return 1;
-    return layer.geom.width / (layer.el.getBoundingClientRect().width || 1);
+    return this.ov.pointsPerPixel(page);
   }
 
   /** Sidens egen rotasjon (/Rotate), uten visningens ekstra rotasjon. */
@@ -1092,21 +1052,19 @@ export class Markup {
 
   // ---------- Tegning på sidene ----------
 
-  private attach(page: number, pageEl: HTMLDivElement, geom: PageGeometry): void {
-    let layer = this.layers.get(page);
-    if (!layer) {
-      const svg = svgEl("svg", { preserveAspectRatio: "none" });
-      const handles = h("div", { class: "markup-handles" });
-      const el = h("div", { class: "markupLayer" });
-      el.append(svg, handles);
-      const hl = svgEl("svg", { preserveAspectRatio: "none" });
-      const hlEl = h("div", { class: "highlightLayer" });
-      hlEl.append(hl);
-      layer = { el, svg, handles, hl, hlEl, geom };
-      this.layers.set(page, layer);
-    }
-    layer.geom = geom;
-    layer.svg.setAttribute("viewBox", `0 0 ${geom.width} ${geom.height}`);
+  private createLayer(geom: PageGeometry): Layer {
+    const svg = svgEl("svg", { preserveAspectRatio: "none" });
+    const handles = h("div", { class: "markup-handles" });
+    const el = h("div", { class: "markupLayer" });
+    el.append(svg, handles);
+    const hl = svgEl("svg", { preserveAspectRatio: "none" });
+    const hlEl = h("div", { class: "highlightLayer" });
+    hlEl.append(hl);
+    return { el, svg, handles, hl, hlEl, geom };
+  }
+
+  private placeLayer(page: number, layer: Layer, pageEl: HTMLDivElement): void {
+    const { geom } = layer;
     layer.hl.setAttribute("viewBox", `0 0 ${geom.width} ${geom.height}`);
     pageEl.append(layer.hlEl);
     // Under målelaget, så måleetikettene ligger øverst.
@@ -1121,7 +1079,7 @@ export class Markup {
   }
 
   private toView(layer: Layer, p: Pt): Pt {
-    return layer.geom.convertToViewportPoint(p[0], p[1]) as Pt;
+    return this.ov.toView(layer, p);
   }
 
   private redraw(page: number): void {
