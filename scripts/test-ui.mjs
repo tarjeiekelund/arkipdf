@@ -95,6 +95,27 @@ try {
     await page.close();
   }
 
+  // Kort drag over tekst ved lav zoom: Chromium startet ikke noe utvalg (se setupTextSelection i viewer.ts).
+  {
+    const low = await openApp(1366);
+    for (let i = 0; i < 5; i++) {
+      await low.keyboard.press("Control+-");
+      await low.waitForTimeout(150);
+    }
+    await low.waitForTimeout(500);
+    await check("Merke tekst ved lav zoom", async () => {
+      const s = (await spans(low)).find((x) => x.t.startsWith("Tilbudssum"));
+      const y = s.top + s.height / 2;
+      await low.mouse.move(s.left + s.width * 0.42, y);
+      await low.mouse.down();
+      await low.mouse.move(s.left + s.width * 0.7, y, { steps: 6 });
+      await low.mouse.up();
+      const sel = await low.evaluate(() => getSelection().toString());
+      assert.ok(sel.includes("50 000"), `utvalget er «${sel}» (zoom ${await low.textContent(".zoom-btn")})`);
+    });
+    await low.close();
+  }
+
   const page = await openApp(1366);
   await check("Dokument-menyen", async () => {
     await page.click(".tb-doc");

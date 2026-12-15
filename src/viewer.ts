@@ -141,6 +141,7 @@ export class Viewer {
     );
 
     this.setupPanning();
+    this.setupTextSelection();
 
     new ResizeObserver(() => {
       if (this.doc && typeof this.mode !== "number") this.applyZoom();
@@ -481,6 +482,43 @@ export class Viewer {
     });
   }
 
+  // ---------- Merking av tekst ----------
+
+  /**
+   * Merking av tekst ved å dra. pdf.js strekker hver tekstbit litt i bredden
+   * (scaleX) så den dekker teksten på siden, og med noen kombinasjoner av zoom og
+   * skriftstørrelse starter Chromium da ikke noe utvalg når man drar (musa flytter
+   * bare markøren). Derfor styres draget her: utvalget går fra tegnet der musa ble
+   * trykket ned, til tegnet under musa. Dobbelt- og trippelklikk (ord og linje) og
+   * Shift+klikk (utvid) gjør nettleseren selv.
+   */
+  private setupTextSelection(): void {
+    let anchor: { node: Node; offset: number } | null = null;
+    this.el.addEventListener("mousedown", (e) => {
+      anchor = null;
+      if (e.button !== 0 || e.shiftKey || e.detail > 1 || e.defaultPrevented) return;
+      if (this.toolMode === "hand" || this.spaceHeld) return;
+      if (!(e.target as HTMLElement).closest(".textLayer span")) return;
+      const at = caretAt(e.clientX, e.clientY);
+      if (!at) return;
+      // Nettleserens eget drag (og dra-og-slipp av teksten) skal ikke starte.
+      e.preventDefault();
+      this.el.focus({ preventScroll: true });
+      anchor = at;
+      window.getSelection()?.collapse(at.node, at.offset);
+    });
+    this.el.addEventListener("mousemove", (e) => {
+      if (!anchor || !(e.buttons & 1)) return;
+      const focus = caretAt(e.clientX, e.clientY);
+      // Mellom linjene eller utenfor teksten: behold utvalget som det er.
+      if (!focus) return;
+      const sel = window.getSelection();
+      if (!sel || (sel.focusNode === focus.node && sel.focusOffset === focus.offset)) return;
+      sel.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    });
+    window.addEventListener("mouseup", () => (anchor = null));
+  }
+
   /**
    * Mellomrom: holdes inne for å dra tegningen rundt. Slippes det uten at
    * man har dratt, blas det en skjermside ned (Shift: opp), som før.
@@ -800,4 +838,26 @@ const STEPS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2
 function nextStep(current: number, dir: 1 | -1): number {
   if (dir > 0) return STEPS.find((s) => s > current + 0.01) ?? STEPS[STEPS.length - 1];
   return [...STEPS].reverse().find((s) => s < current - 0.01) ?? STEPS[0];
+}
+
+/** Tegnet under et punkt på skjermen, hvis det er tekst i et tekstlag. */
+function caretAt(x: number, y: number): { node: Node; offset: number } | null {
+  const doc = document as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof doc.caretRangeFromPoint === "function") {
+    const r = doc.caretRangeFromPoint(x, y);
+    if (r) {
+      node = r.startContainer;
+      offset = r.startOffset;
+    }
+  } else if (typeof doc.caretPositionFromPoint === "function") {
+    const p = doc.caretPositionFromPoint(x, y);
+    if (p) {
+      node = p.offsetNode;
+      offset = p.offset;
+    }
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE || !node.parentElement?.closest(".textLayer")) return null;
+  return { node, offset };
 }
