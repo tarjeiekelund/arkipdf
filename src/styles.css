@@ -423,6 +423,11 @@ select:focus-visible,
   visibility: hidden;
 }
 
+/* Panelknappen står ytterst til venstre; uten dokument tar den ingen plass. */
+.toolbar.no-doc .tb-sidebar {
+  display: none;
+}
+
 /* Smalt vindu: det minst viktige forsvinner først, verktøyene beholder teksten. */
 @media (max-width: 1360px) {
   .toolbar .tb-label span,

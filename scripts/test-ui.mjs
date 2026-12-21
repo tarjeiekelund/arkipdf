@@ -162,6 +162,61 @@ try {
     assert.ok(text.includes("Tilbudssum"), text);
   });
   await page.close();
+
+  // Sidepanelet vises når appen starter, og knappen ytterst til venstre skjuler og viser det.
+  {
+    const p = await openApp(1366);
+    await check("Sidepanelet vises og kan skjules med knappen", async () => {
+      assert.ok(await p.isVisible(".sidebar .thumb-list"), "panelet vises ved start");
+      await p.click(".toolbar .tb-sidebar.btn");
+      assert.ok(!(await p.isVisible(".sidebar")), "skjult etter klikk");
+      await p.click(".toolbar .tb-sidebar.btn");
+      assert.ok(await p.isVisible(".sidebar .thumb-list"), "vist igjen");
+    });
+    await p.close();
+  }
+
+  // Sladding til vurdering: spør og lagrer som kopi første gang; etterpå lagres
+  // nye områder med Ctrl+S uten spørsmål.
+  {
+    const p = await openApp(1366);
+    const dialogs = [];
+    p.on("dialog", (d) => (dialogs.push(d.message()), void d.accept()));
+    const downloads = [];
+    p.on("download", (d) => downloads.push(d.suggestedFilename()));
+    const markWord = async (start) => {
+      const s = (await spans(p)).find((x) => x.t.startsWith(start));
+      await p.mouse.move(s.left + 2, s.top + s.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(s.left + s.width * 0.4, s.top + s.height / 2, { steps: 6 });
+      await p.mouse.up();
+      await p.waitForTimeout(200);
+    };
+    await check("Sladding til vurdering spør bare første gang", async () => {
+      await p.click('.tb-modes button:has-text("Sladd")');
+      await p.waitForTimeout(900);
+      await markWord("Tilbudssum");
+      await p.click('.redact-bar button:has-text("Til vurdering")');
+      await p.waitForTimeout(1500);
+      assert.equal(dialogs.length, 1, "spør første gang");
+      assert.equal(downloads.length, 1, "lagret som kopi");
+      assert.ok(downloads[0].includes("sladding til vurdering"), downloads[0]);
+      assert.ok(await p.isVisible('.redact-status:has-text("Forslag fra fila")'));
+      // Et nytt område: ingen spørsmål, bare «Endret» til det lagres.
+      await markWord("Dør");
+      assert.equal(dialogs.length, 1, "ingen nye spørsmål");
+      assert.equal(downloads.length, 1, "ingen ny lagring");
+      assert.ok(await p.isVisible(".unsaved-bar"), "linja «Endret» vises");
+      assert.ok(await p.isVisible('.redact-bar button:has-text("Lagre forslaget"):not([disabled])'));
+      await p.keyboard.press("Control+s");
+      await p.waitForTimeout(1500);
+      assert.equal(dialogs.length, 1, "Ctrl+S spør ikke");
+      assert.equal(downloads.length, 2, "lagret");
+      assert.ok(!(await p.isVisible(".unsaved-bar")), "alt er lagret");
+      assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 2, "begge områdene står i forslaget");
+    });
+    await p.close();
+  }
 } finally {
   await browser.close();
   await server.close();

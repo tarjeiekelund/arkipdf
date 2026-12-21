@@ -58,6 +58,7 @@ export class Toolbar {
   private zoomBtn: HTMLButtonElement;
   private zoomText: HTMLSpanElement;
   private docBtn: HTMLButtonElement;
+  private sidebarBtn: HTMLButtonElement;
   private pageTotal: HTMLSpanElement;
   private state: ToolbarState = { hasDoc: false, busy: false, active: null, tool: "select", sidebarVisible: true, zoomPercent: 100 };
 
@@ -70,9 +71,13 @@ export class Toolbar {
     this.docBtn = doc(button("Dokument", "file", () => this.documentMenu(), { title: "Sorter sider, eksporter, reduser eller skriv ut", className: "menu-btn tb-doc" }));
     this.docBtn.insertAdjacentHTML("beforeend", '<svg class="icon caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>');
     this.docBtn.setAttribute("aria-haspopup", "menu");
+    this.sidebarBtn = doc(button("", "sidebar", () => a.toggleSidebar(), { title: "Vis/skjul sidene (Ctrl+B)", className: "ghost tb-sidebar" }));
+    this.sidebarBtn.setAttribute("aria-pressed", "true");
     const fileZone = h(
       "div",
       { class: "tb-zone tb-file" },
+      this.sidebarBtn,
+      h("span", { class: "sep tb-sidebar" }),
       button("Åpne", "open", () => a.open(), { title: "Åpne PDF, eller gjør bilder om til PDF (Ctrl+O)", className: "tb-label" }),
       button("Slå sammen", "merge", () => a.merge(), { title: "Slå sammen PDF-er og bilder (Ctrl+M)", className: "tb-label" }),
       this.docBtn,
@@ -119,6 +124,8 @@ export class Toolbar {
       b.classList.toggle("active", s.active === mode);
       b.setAttribute("aria-pressed", String(s.active === mode));
     }
+    this.sidebarBtn.classList.toggle("active", s.hasDoc && s.sidebarVisible);
+    this.sidebarBtn.setAttribute("aria-pressed", String(s.sidebarVisible));
     this.pageTotal.textContent = s.hasDoc ? `av ${this.pageCount}` : "";
     this.zoomText.textContent = s.hasDoc ? `${s.zoomPercent} %` : "–";
   }

@@ -37,8 +37,8 @@ export class Sidebar {
   private tabOutline: HTMLButtonElement;
   private drop: HTMLDivElement;
 
-  /** Vist eller skjult (Ctrl+B); huskes. */
-  visible = store.get("sidebar") !== "0";
+  /** Vist eller skjult (Ctrl+B). Vises alltid når programmet starter. */
+  visible = true;
   private tab: Tab = store.get("sidebarTab") === "outline" ? "outline" : "pages";
   private hasOutline = false;
 
@@ -65,7 +65,6 @@ export class Sidebar {
 
   toggle(): void {
     this.visible = !this.visible;
-    store.set("sidebar", this.visible ? "1" : "0");
   }
 
   private setTab(tab: Tab): void {

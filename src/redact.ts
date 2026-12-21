@@ -100,6 +100,22 @@ export class Redactor {
     if (this.doc) this.marksByDoc.set(this.doc, v);
   }
 
+  /** Dokumentet har forslag til sladding i fila (sladding i to trinn er i gang). */
+  inReview(doc: PDFDocumentProxy): boolean {
+    return this.fileMarks.has(doc);
+  }
+
+  /**
+   * Merkingene, når dokumentet har forslag til sladding i fila og de er endret
+   * siden (de skrives inn i fila neste gang den lagres); ellers null.
+   */
+  reviewChanges(doc: PDFDocumentProxy): RedactArea[] | null {
+    const inFile = this.fileMarks.get(doc);
+    const marks = this.marksByDoc.get(doc) ?? [];
+    if (inFile === undefined || inFile === signature(marks)) return null;
+    return marks.map((m) => ({ page: m.page, rect: [...m.rect] as Rect }));
+  }
+
   /** Merkinger som ikke er sladdet ennå (for å spørre før fanen lukkes). */
   pendingFor(doc: PDFDocumentProxy): number {
     return this.marksByDoc.get(doc)?.length ?? 0;
@@ -183,6 +199,9 @@ export class Redactor {
     return true;
   }
 
+  /** Om forslaget i fila var endret sist linja ble oppdatert (for å si fra når det endres). */
+  private reviewDirty = false;
+
   private refreshBar(): void {
     const n = this.marks.length;
     this.applyBtn.disabled = !n;
@@ -190,12 +209,22 @@ export class Redactor {
     const inFile = this.doc ? this.fileMarks.get(this.doc) : undefined;
     const changed = inFile !== undefined && inFile !== signature(this.marks);
     // Til vurdering: når det er noe å lagre, eller merkene i fila skal endres.
-    this.reviewBtn.disabled = !n && !changed;
+    this.reviewBtn.disabled = inFile === undefined ? !n : !changed;
+    this.reviewBtn.querySelector("span")!.textContent = inFile === undefined ? "Til vurdering…" : "Lagre forslaget";
+    this.reviewBtn.title =
+      inFile === undefined
+        ? "Lagre de valgte områdene i fila som forslag til sladding, uten å fjerne noe, så mottakeren kan se over og låse sladdingen (f.eks. i Acrobat Pro)"
+        : "Lagre endringene i forslaget til sladding (Ctrl+S)";
     this.status.textContent = inFile === undefined ? "" : changed ? "Endret fra forslaget i fila" : "Forslag fra fila";
     // Linja har ikke plass til begge: forslag fra fila er viktigere enn hjelpeteksten.
     this.status.hidden = inFile === undefined;
     this.hint.hidden = inFile !== undefined;
-    this.status.title = inFile === undefined ? "" : "Fila har forslag til sladding som ikke er låst. «Lås sladding» fjerner innholdet; «Til vurdering…» lagrer endringer i forslaget.";
+    this.status.title = inFile === undefined ? "" : "Fila har forslag til sladding som ikke er låst. «Lås sladding» fjerner innholdet. Endringer i forslaget lagres med Ctrl+S.";
+    // Fanen viser om noe ikke er lagret; si fra når forslaget blir endret eller lagret.
+    if (changed !== this.reviewDirty) {
+      this.reviewDirty = changed;
+      this.onChange();
+    }
   }
 
   private async markForReview(): Promise<void> {

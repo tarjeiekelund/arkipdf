@@ -63,6 +63,12 @@ export interface App {
   refresh(): void;
 }
 
+/** Om fanen har endringer i et forslag til sladding som ikke er lagret (settes av hovedprogrammet). */
+let reviewPending: (t: OpenDoc) => boolean = () => false;
+export function setReviewPending(fn: (t: OpenDoc) => boolean): void {
+  reviewPending = fn;
+}
+
 /** Hva i fanen som ikke er lagret i fila (tomt: alt er lagret). */
 export function unsavedReasons(t: OpenDoc): string[] {
   const r: string[] = [];
@@ -71,6 +77,7 @@ export function unsavedReasons(t: OpenDoc): string[] {
   const pending = [t.measure?.dirty && "mål", t.markup?.dirty && "markeringer"].filter(Boolean).join(" og ");
   if (pending) r.push(`${pending} som ikke er lagret i fila`);
   if (t.formsDirty) r.push("utfylte skjemafelt som ikke er lagret");
+  if (reviewPending(t)) r.push("endringer i forslaget til sladding som ikke er lagret");
   return r;
 }
 

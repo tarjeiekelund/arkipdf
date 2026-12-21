@@ -7,6 +7,7 @@ import { flattenSignatures } from "./markup-pdf";
 import { loadPdf, type PDFDocumentProxy } from "./pdf";
 import { baseName, confirmDialog, pickSavePath, writeFile } from "./platform";
 import { rememberFile } from "./recent";
+import { writeRedactMarks } from "./redact-pdf";
 import { busy, button, errorMessage, h, toast } from "./ui";
 
 let c: App;
@@ -30,16 +31,20 @@ export function updateDocBar(): void {
   const t = c.current;
   // Det eneste stedet å lagre fra (i tillegg til Ctrl+S): også mål og markeringer.
   const notes = !!t && (c.measure.dirty || c.markup.dirty);
-  unsavedBar.hidden = !t || !(t.unsaved || t.modified || t.formsDirty || notes);
+  const review = !!t && !!c.redactor.reviewChanges(t.doc);
+  unsavedBar.hidden = !t || !(t.unsaved || t.modified || t.formsDirty || notes || review);
   if (!t || unsavedBar.hidden) return;
-  const onlyForms = t.formsDirty && !t.unsaved && !t.modified && !notes;
-  const onlyNotes = notes && !t.unsaved && !t.modified && !t.formsDirty;
+  const onlyForms = t.formsDirty && !t.unsaved && !t.modified && !notes && !review;
+  const onlyNotes = notes && !t.unsaved && !t.modified && !t.formsDirty && !review;
+  const onlyReview = review && !t.unsaved && !t.modified && !t.formsDirty && !notes;
   barTitle.textContent = t.unsaved ? "Ikke lagret" : onlyForms ? "Skjema" : "Endret";
   barHint.textContent = t.unsaved
     ? "Dokumentet finnes ikke som fil ennå. Dra sidene i sidepanelet for å endre rekkefølgen, og lagre når det er klart."
     : onlyForms
       ? "Skjemaet er fylt ut. Verdiene skrives til fila først når du lagrer."
-      : onlyNotes
+      : onlyReview
+        ? "Forslaget til sladding er endret. Endringene skrives til fila når du lagrer (Ctrl+S)."
+        : onlyNotes
         ? `${[c.measure.dirty && "Målene", c.markup.dirty && "Markeringene"].filter(Boolean).join(" og ")} skrives til fila når du lagrer.`
         : "Dokumentet er endret. Endringene skrives til fila først når du lagrer. Ctrl+Z angrer.";
   barFlatten.hidden = !c.viewer.hasForms;
@@ -55,6 +60,7 @@ export function updateDocBar(): void {
 export async function saveAnnotations(saveAs = false, suffix = " (endret)"): Promise<boolean> {
   const tab = c.current;
   if (!tab) return false;
+  if (!(await writeReviewChanges(tab))) return false;
   let path = tab.path;
   if (tab.unsaved || saveAs) {
     const target = await pickSavePath(saveAs ? tab.path.replace(/\.pdf$/i, `${suffix}.pdf`) : path, tab.unsaved ? "Lagre PDF" : "Lagre som");
@@ -143,6 +149,7 @@ export async function confirmSigned(tab: OpenDoc): Promise<boolean> {
 export async function saveDoc(saveAs = false, suffix = " (endret)"): Promise<void> {
   const tab = c.current;
   if (!tab) return;
+  if (!(await writeReviewChanges(tab))) return;
   // Mål og markeringer skrives inn i hele dokumentet, med sideendringene, som så åpnes på nytt.
   if (c.measure.dirty || c.markup.dirty || tab.formsDirty) return void (await saveAnnotations(saveAs, suffix));
   if (tab.unsaved) return saveUnsaved();
@@ -166,6 +173,31 @@ export async function saveDoc(saveAs = false, suffix = " (endret)"): Promise<voi
     toast(`Lagret ${tab.name}`, "success");
   } catch (e) {
     toast(`Kunne ikke lagre: ${errorMessage(e)}`, "error");
+  } finally {
+    b.done();
+  }
+}
+
+/**
+ * Sladding i to trinn: når dokumentet har forslag til sladding i fila og
+ * merkingene er endret siden, skrives de inn i dokumentet før det lagres, så
+ * endringene i forslaget lagres med Ctrl+S som alt annet. False hvis det feilet.
+ */
+export async function writeReviewChanges(tab: OpenDoc): Promise<boolean> {
+  const areas = c.redactor.reviewChanges(tab.doc);
+  if (!areas) return true;
+  const b = busy("Oppdaterer forslaget til sladding…");
+  try {
+    await bakeForms(tab);
+    const bytes = await writeRedactMarks(tab.bytes, areas);
+    if (c.current !== tab) return false;
+    await c.replaceContent(tab, bytes, Array.from({ length: tab.doc.numPages }, (_, i) => i), c.viewer.current);
+    c.redactor.seed(tab.doc, areas);
+    c.showCurrent();
+    return true;
+  } catch (e) {
+    toast(`Kunne ikke lagre forslaget til sladding: ${errorMessage(e)}`, "error");
+    return false;
   } finally {
     b.done();
   }

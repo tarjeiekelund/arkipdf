@@ -40,7 +40,7 @@ import { store } from "./store";
 import { Sidebar } from "./sidebar";
 import { TabBar } from "./tabs";
 import { installKeyboard } from "./keyboard";
-import { hasUnsaved, unsavedReasons, type App, type Mode, type OpenDoc, type OpenOptions } from "./app";
+import { hasUnsaved, setReviewPending, unsavedReasons, type App, type Mode, type OpenDoc, type OpenOptions } from "./app";
 import { applyRedaction, initRedactionFlow, markRedactionForReview } from "./redaction-flow";
 import { bakeForms, initSaving, saveAnnotations, saveDoc, saveFlattened, unsavedBar, updateDocBar, withPending } from "./saving";
 import { forgetFile, recentFiles, rememberFile, rememberPage, rememberThumb, startPage } from "./recent";
@@ -93,6 +93,7 @@ textEdit.onChange = () => refresh();
 redactor.onChange = () => refresh();
 redactor.onApply = (areas) => applyRedaction(areas);
 redactor.onMarkForReview = (areas) => markRedactionForReview(areas);
+setReviewPending((t) => !!redactor.reviewChanges(t.doc));
 redactor.onMarksInFile = (doc, n) => {
   if (current?.doc !== doc) return;
   toast(`Dokumentet har forslag til sladding (${n} ${n === 1 ? "område" : "områder"}) som ikke er låst. Åpne «Sladd» for å se over og låse sladdingen.`);
