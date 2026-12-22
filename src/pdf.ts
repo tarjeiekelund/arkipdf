@@ -47,6 +47,7 @@ export async function hideRedactAnnotations(doc: PDFDocumentProxy): Promise<bool
     for (const a of annots) if (a.subtype === "Redact") ids.push(a.id);
   }
   if (!ids.length) return false;
+  showStorageWithForms(doc);
   // Ikke en endring brukeren har gjort: «skjema er fylt ut» skal ikke slå inn.
   const hook = storage.onSetModified;
   let wasClean = false;
@@ -58,6 +59,28 @@ export async function hideRedactAnnotations(doc: PDFDocumentProxy): Promise<bool
     storage.onSetModified = hook;
   }
   return true;
+}
+
+/**
+ * Sider med skjemafelt tegnes med `AnnotationMode.ENABLE_FORMS` (feltene blir
+ * HTML-felt), og da sender pdf.js ikke med det som er skjult i
+ * `annotationStorage`. Her sendes det med også da, så skjulte sladdemerker ikke
+ * tegnes på skjemasider heller. Bruker pdf.js' interne `getRenderingIntent`;
+ * finnes den ikke (annen versjon), tegnes sidene som før.
+ */
+function showStorageWithForms(doc: PDFDocumentProxy): void {
+  type Intent = { renderingIntent: number; cacheKey: string; annotationStorageSerializable: { hash: string } };
+  type Transport = { getRenderingIntent?: (intent: string, mode?: number, ...rest: unknown[]) => Intent; arkiStorageWithForms?: boolean };
+  const transport = (doc as unknown as { _transport?: Transport })._transport;
+  const original = transport?.getRenderingIntent;
+  if (!transport || typeof original !== "function" || transport.arkiStorageWithForms) return;
+  transport.arkiStorageWithForms = true;
+  transport.getRenderingIntent = function (intent, mode, ...rest) {
+    const r = original.call(this, intent, mode, ...rest);
+    if (intent !== "display" || mode !== pdfjs.AnnotationMode.ENABLE_FORMS) return r;
+    const serializable = (doc.annotationStorage as unknown as { serializable: { hash: string } }).serializable;
+    return { ...r, annotationStorageSerializable: serializable, cacheKey: `${r.cacheKey}_${serializable.hash}` };
+  };
 }
 
 /** Største antall piksler et lerret får ha (unngår minnesprekk ved kraftig zoom). */

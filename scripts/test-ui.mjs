@@ -38,6 +38,19 @@ const file = join(dir, "test.pdf");
   writeFileSync(file, await doc.save());
 }
 
+// Det samme med et skjemafelt på siden (skjemasider tegnes på en annen måte).
+const formFile = join(dir, "skjema.pdf");
+{
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([595, 842]);
+  ["Beskrivelse av endringer i tegningssettet", "Tilbudssum 1 250 000 kr eks. mva.", "Dør D12 er endret fra 900 til 1000 mm."].forEach((t, i) =>
+    page.drawText(t, { x: 60, y: 760 - i * 24, size: 14, font }),
+  );
+  doc.getForm().createTextField("navn").addToPage(page, { x: 60, y: 600, width: 200, height: 24 });
+  writeFileSync(formFile, await doc.save());
+}
+
 const server = await createServer({ server: { port: 5199, strictPort: false }, logLevel: "error" });
 await server.listen();
 const url = server.resolvedUrls.local[0];
@@ -52,12 +65,12 @@ const check = async (name, fn) => {
   }
 };
 
-async function openApp(width) {
+async function openApp(width, path = file) {
   const page = await browser.newPage({ viewport: { width, height: 820 } });
   page.on("pageerror", (e) => errors.push(`${width}: ${e.message}`));
   await page.goto(url);
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.click('.empty button:has-text("Åpne PDF")')]);
-  await chooser.setFiles(file);
+  await chooser.setFiles(path);
   await page.waitForSelector(".textLayer span");
   await page.waitForTimeout(300);
   return page;
@@ -178,8 +191,8 @@ try {
 
   // Sladding til vurdering: spør og lagrer som kopi første gang; etterpå lagres
   // nye områder med Ctrl+S uten spørsmål.
-  {
-    const p = await openApp(1366);
+  for (const [path, kind] of [[file, ""], [formFile, " (skjema)"]]) {
+    const p = await openApp(1366, path);
     const dialogs = [];
     p.on("dialog", (d) => (dialogs.push(d.message()), void d.accept()));
     const downloads = [];
@@ -192,7 +205,7 @@ try {
       await p.mouse.up();
       await p.waitForTimeout(200);
     };
-    await check("Sladding til vurdering spør bare første gang", async () => {
+    await check(`Sladding til vurdering spør bare første gang${kind}`, async () => {
       await p.click('.tb-modes button:has-text("Sladd")');
       await p.waitForTimeout(900);
       await markWord("Tilbudssum");
@@ -215,7 +228,7 @@ try {
       assert.ok(!(await p.isVisible(".unsaved-bar")), "alt er lagret");
       assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 2, "begge områdene står i forslaget");
     });
-    await check("Fjernet forslag forsvinner med en gang", async () => {
+    await check(`Fjernet forslag forsvinner med en gang${kind}`, async () => {
       // Merkene i fila tegnes ikke på siden; det er merkingene i verktøyet som vises.
       const redPixels = () =>
         p.$eval(".page canvas", (c) => {
