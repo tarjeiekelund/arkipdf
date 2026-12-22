@@ -5,7 +5,7 @@
 // sladdemerker som Acrobat Pro kan låse. Sladdemerker i fila (også fra Acrobat)
 // leses inn som merkinger når dokumentet åpnes.
 import type { Pt } from "./measure-math";
-import type { PDFDocumentProxy } from "./pdf";
+import { hideRedactAnnotations, type PDFDocumentProxy } from "./pdf";
 import { readRedactMarks, type Rect, type RedactArea } from "./redact-pdf";
 import { selectionQuads } from "./textselect";
 import { PageOverlays } from "./overlay";
@@ -149,6 +149,12 @@ export class Redactor {
   seed(doc: PDFDocumentProxy, areas: RedactArea[]): void {
     this.marksByDoc.set(doc, areas.map((a) => ({ page: a.page, rect: [...a.rect] as Rect, id: this.nextId++ })));
     this.fileMarks.set(doc, signature(areas));
+    // Merkene i fila tegnes ikke; merkingene her viser dem (og endringer i dem) i stedet.
+    void hideRedactAnnotations(doc)
+      .then((hidden) => {
+        if (hidden && this.doc === doc) this.viewer.redrawPages();
+      })
+      .catch(() => {});
     if (this.doc !== doc) return;
     this.selected = null;
     this.redrawAll();

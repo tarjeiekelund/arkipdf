@@ -215,6 +215,23 @@ try {
       assert.ok(!(await p.isVisible(".unsaved-bar")), "alt er lagret");
       assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 2, "begge områdene står i forslaget");
     });
+    await check("Fjernet forslag forsvinner med en gang", async () => {
+      // Merkene i fila tegnes ikke på siden; det er merkingene i verktøyet som vises.
+      const redPixels = () =>
+        p.$eval(".page canvas", (c) => {
+          const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+          let n = 0;
+          for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 1] < 90 && d[i + 2] < 90) n++;
+          return n;
+        });
+      await p.waitForTimeout(800);
+      assert.equal(await redPixels(), 0, "ingen røde rammer tegnet fra fila");
+      await p.click('.redact-bar button:has-text("Fjern alle")');
+      await p.waitForTimeout(200);
+      assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 0);
+      assert.equal(await redPixels(), 0, "ingen røde rammer igjen");
+      assert.ok(await p.isVisible(".unsaved-bar"), "fjerningen må lagres");
+    });
     await p.close();
   }
 } finally {

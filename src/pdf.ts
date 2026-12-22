@@ -27,6 +27,39 @@ function annotationOptions(forms?: FormRender | null) {
     : { annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE };
 }
 
+/**
+ * Skjuler sladdemerkene (Redact-annoteringer) i visningen. Merkingene i
+ * sladdeverktøyet tegnes i stedet, så det som vises, alltid er det som blir
+ * lagret, også når et område er fjernet eller flyttet før fila er lagret.
+ * Fila endres ikke. Gjelder ikke sider med skjemafelt (de tegnes uten lagret
+ * tilstand). True hvis noe ble skjult.
+ */
+export async function hideRedactAnnotations(doc: PDFDocumentProxy): Promise<boolean> {
+  const storage = doc.annotationStorage as unknown as {
+    setValue(key: string, value: object): void;
+    resetModified(): void;
+    onSetModified: (() => void) | null;
+  };
+  const ids: string[] = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const annots = (await page.getAnnotations({ intent: "display" })) as Array<{ id: string; subtype?: string }>;
+    for (const a of annots) if (a.subtype === "Redact") ids.push(a.id);
+  }
+  if (!ids.length) return false;
+  // Ikke en endring brukeren har gjort: «skjema er fylt ut» skal ikke slå inn.
+  const hook = storage.onSetModified;
+  let wasClean = false;
+  storage.onSetModified = () => (wasClean = true);
+  try {
+    for (const id of ids) storage.setValue(id, { noView: true });
+  } finally {
+    if (wasClean) storage.resetModified();
+    storage.onSetModified = hook;
+  }
+  return true;
+}
+
 /** Største antall piksler et lerret får ha (unngår minnesprekk ved kraftig zoom). */
 export const MAX_CANVAS_PIXELS = 16_777_216;
 
