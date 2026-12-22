@@ -189,6 +189,36 @@ try {
     await p.close();
   }
 
+  // To drag over samme tekst gir ett område, ikke to oppå hverandre.
+  {
+    const p = await openApp(1366);
+    await check("Overlappende sladding på samme linje slås sammen", async () => {
+      await p.click('.tb-modes button:has-text("Sladd")');
+      await p.waitForTimeout(900);
+      const s = (await spans(p)).find((x) => x.t.startsWith("Tilbudssum"));
+      const y = s.top + s.height / 2;
+      const drag = async (from, to) => {
+        await p.mouse.move(s.left + s.width * from, y);
+        await p.mouse.down();
+        await p.mouse.move(s.left + s.width * to, y, { steps: 8 });
+        await p.mouse.up();
+        await p.waitForTimeout(200);
+      };
+      const boxes = () => p.$$eval(".redact-mark", (els) => els.map((e) => e.getBoundingClientRect().width));
+      await drag(0.4, 0.6);
+      const [first] = await boxes();
+      await drag(0.1, 0.8);
+      const after = await boxes();
+      assert.equal(after.length, 1, "ett område");
+      assert.ok(after[0] > first * 2, `området er utvidet (${first} → ${after[0]})`);
+      await drag(0.9, 0.5);
+      const last = await boxes();
+      assert.equal(last.length, 1, "fortsatt ett område");
+      assert.ok(last[0] > after[0], "utvidet mot høyre");
+    });
+    await p.close();
+  }
+
   // Sladding til vurdering: spør og lagrer som kopi første gang; etterpå lagres
   // nye områder med Ctrl+S uten spørsmål.
   for (const [path, kind] of [[file, ""], [formFile, " (skjema)"]]) {

@@ -6,6 +6,7 @@
 // leses inn som merkinger når dokumentet åpnes.
 import type { Pt } from "./measure-math";
 import { hideRedactAnnotations, type PDFDocumentProxy } from "./pdf";
+import { joinArea } from "./redact-geom";
 import { readRedactMarks, type Rect, type RedactArea } from "./redact-pdf";
 import { selectionQuads } from "./textselect";
 import { PageOverlays } from "./overlay";
@@ -251,8 +252,18 @@ export class Redactor {
     this.refreshBar();
   }
 
+  /** Legger til et område uten å stable det oppå andre (se `joinArea`). False hvis det var dekket fra før. */
+  private join(page: number, rect: Rect, text?: "horizontal" | "vertical"): boolean {
+    const before = this.marks.filter((m) => m.page === page);
+    const after = joinArea(before, { id: this.nextId++, page, rect }, text);
+    if (after === before) return false;
+    this.marks = [...this.marks.filter((m) => m.page !== page), ...after];
+    if (!this.marks.some((m) => m.id === this.selected)) this.selected = null;
+    return true;
+  }
+
   private add(page: number, rect: Rect): void {
-    this.marks = [...this.marks, { id: this.nextId++, page, rect }];
+    this.join(page, rect);
     this.redraw(page);
     this.refreshBar();
   }
@@ -273,6 +284,7 @@ export class Redactor {
     const doc = this.doc;
     if (!term || !doc) return;
     let count = 0;
+    let found = 0;
     for (let i = 0; i < doc.numPages; i++) {
       const page = await doc.getPage(i + 1);
       const tc = await page.getTextContent();
@@ -295,17 +307,22 @@ export class Redactor {
             [t[4] + d[0] * u0 + n[0] * size * 1.05, t[5] + d[1] * u0 + n[1] * size * 1.05],
           ];
           const rect: Rect = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
-          if (!this.marks.some((m) => m.page === i && m.rect.every((v, k) => Math.abs(v - rect[k]) < 0.5))) {
-            this.marks = [...this.marks, { id: this.nextId++, page: i, rect }];
-            count++;
-          }
+          found++;
+          if (this.join(i, rect, Math.abs(d[0]) < Math.abs(d[1]) ? "vertical" : "horizontal")) count++;
         }
       }
       if (this.doc !== doc) return;
     }
     this.redrawAll();
     this.refreshBar();
-    toast(count ? `${count} treff valgt. Se over områdene før du låser sladdingen.` : `Fant ikke «${this.search.value.trim()}».`, count ? "success" : "info");
+    toast(
+      count
+        ? `${count} treff valgt. Se over områdene før du låser sladdingen.`
+        : found
+          ? `Alle treff på «${this.search.value.trim()}» er allerede valgt.`
+          : `Fant ikke «${this.search.value.trim()}».`,
+      count ? "success" : "info",
+    );
   }
 
   // ---------- Mus ----------
@@ -365,7 +382,6 @@ export class Redactor {
     const found = selectionQuads(this.viewer.el, (page) => this.layers.get(page) ?? null);
     if (!found.length) return;
     window.getSelection()?.removeAllRanges();
-    const added: Mark[] = [];
     for (const { page, points } of found) {
       for (let i = 0; i + 3 < points.length; i += 4) {
         const q = points.slice(i, i + 4);
@@ -377,10 +393,9 @@ export class Redactor {
         const vertical = Math.abs(q[1][0] - q[0][0]) < Math.abs(q[1][1] - q[0][1]);
         const pad = 0.12 * (vertical ? r[2] - r[0] : r[3] - r[1]);
         const rect: Rect = vertical ? [r[0] - pad, r[1], r[2] + pad, r[3]] : [r[0], r[1] - pad, r[2], r[3] + pad];
-        added.push({ id: this.nextId++, page, rect });
+        this.join(page, rect, vertical ? "vertical" : "horizontal");
       }
     }
-    this.marks = [...this.marks, ...added];
     this.redrawAll();
     this.refreshBar();
   }
