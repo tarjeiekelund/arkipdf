@@ -91,7 +91,7 @@ export const MAX_CANVAS_PIXELS = 16_777_216;
  * relativ adresse ville pekt dit, og dekoderne for skannede bilder (CCITT/JBIG2) og
  * JPEG 2000 ville ikke blitt funnet.
  */
-const asset = (dir: string) => new URL(`pdfjs/${dir}/`, document.baseURI).href;
+export const asset = (dir: string) => new URL(`pdfjs/${dir}/`, document.baseURI).href;
 
 export async function loadPdf(bytes: Uint8Array, password?: string): Promise<PDFDocumentProxy> {
   // pdf.js overfører bufferet til arbeidstråden, så den får en egen kopi.

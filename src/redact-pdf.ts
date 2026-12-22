@@ -677,6 +677,108 @@ async function cutPattern(c: Ctx, res: PDFDict | undefined, name: string, start:
   return changed ? copyStream(c.doc.context, p, content, own ?? null) : null;
 }
 
+/** Boksene (x0, y0, x1, y1) i piksler som områdene dekker i et bilde på w × h. */
+type Regions = (w: number, h: number) => number[][];
+const LOSSLESS = ["FlateDecode", "LZWDecode"];
+
+function dictNumber(d: PDFDict | undefined, k: string, or = 0): number {
+  const v = d?.lookup(N(k));
+  return v instanceof PDFNumber ? v.asNumber() : or;
+}
+
+/** Dataene i et bilde som er pakket flere ganger (f.eks. Flate utenpå en JPEG), uten det ytterste. */
+function innerData(c: Ctx, img: PDFRawStream, names: string[]): Uint8Array {
+  if (names.length < 2) return img.contents;
+  const ctx = c.doc.context;
+  const all = img.dict.lookup(N("DecodeParms"));
+  const outer = img.dict.clone(ctx);
+  outer.set(N("Filter"), ctx.obj(names.slice(0, -1).map((f) => N(f))));
+  if (all instanceof PDFArray) outer.set(N("DecodeParms"), ctx.obj(all.asArray().slice(0, -1)));
+  else outer.delete(N("DecodeParms"));
+  return decodePDFRawStream(PDFRawStream.of(outer, img.contents)).decode();
+}
+
+/**
+ * De rå verdiene i et bilde uten tap (Flate, LZW, CCITT, JBIG2, JPEG 2000): `row` byte per
+ * rad. Null når det ikke kan leses.
+ */
+async function samples(c: Ctx, img: PDFRawStream, w: number, h: number, channels: number, row: number): Promise<Uint8Array | null> {
+  const d = img.dict;
+  const names = filterNames(d);
+  const last = names[names.length - 1];
+  if (names.every((f) => LOSSLESS.includes(f))) {
+    const px = row === w * channels ? pixels(img, w, h, channels) : pixels(img, row, h, 1);
+    return px && new Uint8Array(px);
+  }
+  if (!c.codec.decode || !["CCITTFaxDecode", "JBIG2Decode", "JPXDecode"].includes(last)) return null;
+  const all = d.lookup(N("DecodeParms"));
+  const parms = all instanceof PDFArray ? all.lookup(names.length - 1) : all;
+  const p = parms instanceof PDFDict ? parms : undefined;
+  const data = innerData(c, img, names);
+  const flag = (k: string) => p?.lookup(N(k))?.toString() === "true";
+  let out: Uint8Array | null = null;
+  if (last === "CCITTFaxDecode") {
+    if (dictNumber(p, "Columns", 1728) !== w) return null;
+    out = await c.codec.decode({ kind: "ccitt", data, width: w, height: h, k: dictNumber(p, "K"), endOfLine: flag("EndOfLine"), byteAlign: flag("EncodedByteAlign"), blackIs1: flag("BlackIs1"), rows: dictNumber(p, "Rows") });
+  } else if (last === "JBIG2Decode") {
+    const g = p?.lookup(N("JBIG2Globals"));
+    out = await c.codec.decode({ kind: "jbig2", data, width: w, height: h, globals: g instanceof PDFRawStream ? streamData(g) : null });
+  } else out = await c.codec.decode({ kind: "jpx", data, width: w, height: h, channels });
+  return out && out.length >= row * h ? new Uint8Array(out.subarray(0, row * h)) : null;
+}
+
+/**
+ * Bilder med færre enn 8 biter per kanal (svart-hvite skanninger, sjablonger og masker)
+ * med områdene fylt. `fill` er verdien som gir svart (for sjablonger: gjennomsiktig).
+ * Resten av bildet beholdes piksel for piksel, i samme oppløsning.
+ */
+async function fillPacked(c: Ctx, img: PDFRawStream, regions: Regions, channels: number, fill: 0 | 1): Promise<PDFRawStream | null> {
+  const ctx = c.doc.context;
+  const d = img.dict;
+  const w = dictNumber(d, "Width");
+  const h = dictNumber(d, "Height");
+  const stencil = d.lookup(N("ImageMask"))?.toString() === "true";
+  const jbig = filterNames(d).some((f) => f === "CCITTFaxDecode" || f === "JBIG2Decode");
+  const bpc = stencil || jbig ? 1 : dictNumber(d, "BitsPerComponent");
+  const bits = bpc * channels;
+  if (!w || !h || ![1, 2, 4].includes(bpc) || bits > 8 || (jbig && channels !== 1)) return null;
+  const row = Math.ceil((w * bits) / 8);
+  const px = await samples(c, img, w, h, channels, row);
+  if (!px) return null;
+  // Omvendt Decode ([1 0]) bytter om på verdiene.
+  const decode = d.lookupMaybe(N("Decode"), PDFArray);
+  const dec = numbers(decode);
+  const ones = dec.length >= 2 && dec[0] > dec[1] ? !fill : !!fill;
+  for (const [x0, y0, x1, y1] of regions(w, h)) {
+    const from = x0 * bits;
+    const to = x1 * bits;
+    if (to <= from) continue;
+    const a = from >> 3;
+    const b = (to - 1) >> 3;
+    const first = 0xff >> (from & 7);
+    const end = (0xff << (7 - ((to - 1) & 7))) & 0xff;
+    for (let y = y0; y < y1; y++) {
+      for (let i = a; i <= b; i++) {
+        const m = (i === a ? first : 0xff) & (i === b ? end : 0xff);
+        px[y * row + i] = ones ? px[y * row + i] | m : px[y * row + i] & ~m;
+      }
+    }
+  }
+  // Forskjellen fra raden over (PNG «Up») pakkes mye tettere enn pikslene selv.
+  const up = new Uint8Array((row + 1) * h);
+  for (let y = 0; y < h; y++) {
+    up[y * (row + 1)] = 2;
+    for (let i = 0; i < row; i++) up[y * (row + 1) + 1 + i] = px[y * row + i] - (y ? px[(y - 1) * row + i] : 0);
+  }
+  const out = ctx.flateStream(up, { DecodeParms: { Predictor: 15, Colors: channels, BitsPerComponent: bpc, Columns: w } });
+  for (const k of ["Type", "Subtype", "Width", "Height", "ColorSpace", "ImageMask", "Decode", "Mask", "SMask", "Matte", "Intent", "Interpolate", "OC", "Name", "StructParent"]) {
+    const v = d.get(N(k));
+    if (v !== undefined) out.dict.set(N(k), v);
+  }
+  out.dict.set(N("BitsPerComponent"), PDFNumber.of(bpc));
+  return out;
+}
+
 /**
  * Sverter områdene i en kopi av bildet. Null hvis bildet ikke kan leses
  * (da fjernes det i stedet).
@@ -684,18 +786,12 @@ async function cutPattern(c: Ctx, res: PDFDict | undefined, name: string, start:
 async function blackenImage(c: Ctx, img: PDFRawStream, ctm: Matrix, rects: Rect[]): Promise<PDFRef | null> {
   const ctx = c.doc.context;
   const d = img.dict;
-  const num = (k: string) => {
-    const v = d.lookup(N(k));
-    return v instanceof PDFNumber ? v.asNumber() : 0;
-  };
-  const w = num("Width");
-  const h = num("Height");
+  const w = dictNumber(d, "Width");
+  const h = dictNumber(d, "Height");
   const inv = invert(ctm);
-  if (!w || !h || !inv || num("BitsPerComponent") !== 8 || d.has(N("Mask")) || d.lookup(N("ImageMask"))?.toString() === "true") return null;
-  const cs = colorSpace(ctx, d.lookup(N("ColorSpace")));
-  if (!cs || !defaultDecode(d, cs)) return null;
+  if (!w || !h || !inv) return null;
   // Områdene i bildets piksler (bildet dekker enhetskvadratet, med y oppover).
-  const regions = (w: number, h: number) =>
+  const regions: Regions = (w, h) =>
     rects.map((r) => {
       const uv = [apply(inv, r[0], r[1]), apply(inv, r[2], r[1]), apply(inv, r[2], r[3]), apply(inv, r[0], r[3])];
       const [u0, v0, u1, v1] = bbox(uv);
@@ -708,23 +804,21 @@ async function blackenImage(c: Ctx, img: PDFRawStream, ctm: Matrix, rects: Rect[
   // Gjennomsiktigheten er et eget bilde, som kan vise det samme (f.eks. tekst uten bakgrunn).
   const cutMask = async (mask: PDFRawStream): Promise<PDFRawStream | null> => {
     const md = mask.dict;
-    const size = (k: string) => {
-      const v = md.lookup(N(k));
-      return v instanceof PDFNumber ? v.asNumber() : 0;
-    };
-    const mw = size("Width");
-    const mh = size("Height");
-    if (!mw || !mh || size("BitsPerComponent") !== 8 || !defaultDecode(md, { kind: "gray", channels: 1 })) return null;
+    const mw = dictNumber(md, "Width");
+    const mh = dictNumber(md, "Height");
+    const packed = await fillPacked(c, mask, regions, 1, 1);
+    if (packed) return packed;
+    if (!mw || !mh || dictNumber(md, "BitsPerComponent", 8) !== 8 || !defaultDecode(md, { kind: "gray", channels: 1 })) return null;
     const f = filterNames(md);
     let gray: Uint8Array;
-    if (f.length === 1 && f[0] === "DCTDecode") {
-      const rgba = await c.codec.resize({ jpeg: mask.contents, width: mw, height: mh }, mw, mh);
+    if (f[f.length - 1] === "DCTDecode") {
+      const rgba = await c.codec.resize({ jpeg: innerData(c, mask, f), width: mw, height: mh }, mw, mh);
       gray = Uint8Array.from({ length: mw * mh }, (_, i) => rgba[i * 4]);
-    } else if (f.every((x) => x === "FlateDecode" || x === "LZWDecode")) {
-      const raw = pixels(mask, mw, mh, 1);
+    } else {
+      const raw = await samples(c, mask, mw, mh, 1, mw);
       if (!raw) return null;
-      gray = new Uint8Array(raw);
-    } else return null;
+      gray = raw;
+    }
     for (const [x0, y0, x1, y1] of regions(mw, mh)) for (let y = y0; y < y1; y++) if (x1 > x0) gray.fill(255, y * mw + x0, y * mw + x1);
     const out = flateImage(ctx, md, gray, mw, mh);
     const matte = md.get(N("Matte"));
@@ -735,23 +829,55 @@ async function blackenImage(c: Ctx, img: PDFRawStream, ctm: Matrix, rects: Rect[
   const finish = (out: PDFRawStream, mask: PDFRawStream | null): PDFRef => {
     for (const k of ["Alternates", "OPI", "Metadata", "ID"]) out.dict.delete(N(k));
     if (mask) out.dict.set(N("SMask"), ctx.register(mask));
+    if (stencil) out.dict.set(N("Mask"), ctx.register(stencil));
     return ctx.register(out);
   };
+  let stencil: PDFRawStream | null = null;
   const filters = filterNames(d);
   try {
+    // Sjablong: 1 er gjennomsiktig. Den svarte boksen legges over uansett.
+    if (d.lookup(N("ImageMask"))?.toString() === "true") {
+      const out = await fillPacked(c, img, regions, 1, 1);
+      return out && finish(out, null);
+    }
+    // Egen maske: en sjablong, eller farger som er gjennomsiktige (kan ikke følge med over i en ny JPEG).
+    const m = d.lookup(N("Mask"));
+    if (m instanceof PDFRawStream) {
+      stencil = await fillPacked(c, m, regions, 1, 0);
+      if (!stencil) return null;
+    } else if (m && filters.includes("DCTDecode")) return null;
     const sm = d.lookup(N("SMask"));
     const mask = sm instanceof PDFRawStream ? await cutMask(sm) : null;
     if (sm instanceof PDFRawStream && !mask) return null;
-    if (filters.length === 1 && filters[0] === "DCTDecode" && cs.kind !== "indexed") {
-      const rgba = await c.codec.resize({ jpeg: img.contents, width: w, height: h }, w, h);
+    const space = d.lookup(N("ColorSpace"));
+    const jpx = filters[filters.length - 1] === "JPXDecode";
+    // JPEG 2000 kan ha fargene og gjennomsiktigheten i seg selv. Uten fargerom i PDF-en prøves grå og RGB.
+    if (jpx && (dictNumber(d, "SMaskInData") || d.has(N("Decode")))) return null;
+    if (jpx && !space) {
+      for (const ch of [3, 1]) {
+        const px = await samples(c, img, w, h, ch, w * ch);
+        if (!px) continue;
+        paint(px, ch, 0);
+        const out = flateImage(ctx, d, px, w, h);
+        out.dict.set(N("ColorSpace"), N(ch === 3 ? "DeviceRGB" : "DeviceGray"));
+        return finish(out, mask);
+      }
+      return null;
+    }
+    const cs = colorSpace(ctx, space);
+    if (!cs) return null;
+    const packed = jpx ? null : await fillPacked(c, img, regions, cs.kind === "indexed" ? 1 : cs.channels, 0);
+    if (packed) return finish(packed, mask);
+    if ((!jpx && dictNumber(d, "BitsPerComponent") !== 8) || !defaultDecode(d, cs)) return null;
+    if (filters[filters.length - 1] === "DCTDecode" && cs.kind !== "indexed") {
+      const rgba = await c.codec.resize({ jpeg: innerData(c, img, filters), width: w, height: h }, w, h);
       paint(rgba, 4, 0);
       return finish(jpegStream(ctx, d, cs, await c.codec.jpeg(rgba, w, h, 0.9), w, h), mask);
     }
-    if (filters.every((f) => f === "FlateDecode" || f === "LZWDecode")) {
+    if (jpx || filters.every((f) => LOSSLESS.includes(f))) {
       const ch = cs.kind === "indexed" ? 1 : cs.channels;
-      const raw = pixels(img, w, h, ch);
-      if (!raw) return null;
-      const px = new Uint8Array(raw);
+      const px = await samples(c, img, w, h, ch, w * ch);
+      if (!px) return null;
       // Fargetabell: bruk den mørkeste fargen i tabellen.
       let value = 0;
       if (cs.kind === "indexed") {
@@ -770,7 +896,10 @@ async function blackenImage(c: Ctx, img: PDFRawStream, ctm: Matrix, rects: Rect[
         }
       }
       paint(px, ch, value);
-      return finish(flateImage(ctx, d, px, w, h), mask);
+      const out = flateImage(ctx, d, px, w, h);
+      // Fargene som er gjennomsiktige (fargenøkkel).
+      if (m instanceof PDFArray) out.dict.set(N("Mask"), m);
+      return finish(out, mask);
     }
   } catch {
     return null;

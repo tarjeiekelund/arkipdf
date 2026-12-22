@@ -376,6 +376,20 @@ try {
     await p.waitForTimeout(1000);
     const [r] = await p.$eval(".page canvas", (c) => [...c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data]);
     assert.ok(r < 50, `midt i bildet skal være svart (${r})`);
+    // Sladd et område øverst til venstre i bildet: resten av skanningen skal stå igjen.
+    await p.click('.tb-modes button:has-text("Sladd")');
+    await p.waitForTimeout(900);
+    const box = await p.locator(".page canvas").first().boundingBox();
+    const at = (x, y) => [box.x + (x / 400) * box.width, box.y + (y / 400) * box.height];
+    await p.mouse.move(...at(80, 80));
+    await p.mouse.down();
+    await p.mouse.move(...at(150, 150), { steps: 5 });
+    await p.mouse.up();
+    await p.click(".redact-bar .danger");
+    await p.click('.modal footer button:has-text("Lås sladding")');
+    await p.waitForTimeout(1500);
+    const [left] = await p.$eval(".page canvas", (c) => [...c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data]);
+    assert.ok(left < 50, `resten av skanningen skal stå igjen etter sladding (${left})`);
     await p.close();
   });
   // Sladding som ikke er låst: valgte områder går ikke tapt i det stille, og ingen får

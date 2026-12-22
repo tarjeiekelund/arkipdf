@@ -222,8 +222,9 @@ og trykk Delete for å fjerne det), og trykk **Lås sladding**.
 - Skjulte kopier fjernes også: miniatyrbilder av sidene, Illustrator-data,
   skjemadata i XFA, svar og popup-vinduer til kommentarer som fjernes, tekst for
   skjermlesere som beskriver det sladdede, og alt i fila som ikke lenger brukes.
-- Bilder i formater ArkiPDF ikke kan lese (f.eks. svart-hvite skanninger med
-  1 bit per piksel), fjernes helt når et område berører dem.
+- Skannede tegninger: bare området fjernes fra skanningen. Resten beholdes i
+  samme oppløsning. Bilder ArkiPDF ikke kan lese (f.eks. JPEG i CMYK), fjernes
+  helt når et område berører dem.
 - Ctrl+Z angrer til du lagrer. Bruk **Lagre som…**, så beholder du originalen.
 - Lagrer du mens områder er valgt, men ikke låst, advarer ArkiPDF: innholdet
   står da fortsatt i fila.
@@ -406,6 +407,7 @@ at repoet er offentlig; ellers skjer det ingenting. Uten nett merkes den ikke.
 │   ├── textedit-pdf.ts tolking av innholdsstrømmer og utskifting av tekst
 │   ├── fonts.ts     fra fontnavn i PDF-en til fontfil i Windows
 │   ├── redact.ts    «Sladd»: merking av områder og søk
+│   ├── imagedecode.ts dekoding av skannede bilder (CCITT, JBIG2, JPEG 2000) ved sladding
 │   ├── redact-pdf.ts fjerning av tekst, bilder, figurer og kommentarer i områdene, sladdemerker
 │   ├── redact-geom.ts kutting av streker og flater ved kanten av et område
 │   └── platform.ts  fil- og vindusfunksjoner (Tauri, med nettleser-reserve)

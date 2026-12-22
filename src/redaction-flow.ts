@@ -2,6 +2,8 @@
 // informasjon som også fjernes) og lagre forslag til sladding til vurdering.
 import type { App, OpenDoc } from "./app";
 import { browserCodec } from "./compress";
+import { imageDecoder } from "./imagedecode";
+import { asset } from "./pdf";
 import { confirmDialog } from "./platform";
 import { redactPdf, writeRedactMarks, type HiddenInfoOptions, type RedactArea } from "./redact-pdf";
 import { bakeForms, saveDoc } from "./saving";
@@ -9,6 +11,8 @@ import { store } from "./store";
 import { busy, button, errorMessage, h, modal, toast } from "./ui";
 
 let c: App;
+/** Bildebehandling som også kan lese skannede bilder. */
+const codec = { ...browserCodec, decode: imageDecoder(asset("wasm")) };
 
 /** Kobler sladdingen til hovedprogrammet (kalles én gang ved oppstart). */
 export function initRedactionFlow(app: App): void {
@@ -27,7 +31,7 @@ export async function applyRedaction(areas: RedactArea[]): Promise<boolean> {
   const b = busy("Sladder…");
   try {
     await bakeForms(tab);
-    const { bytes, stats, hidden: removed } = await redactPdf(tab.bytes, areas, browserCodec, hidden);
+    const { bytes, stats, hidden: removed } = await redactPdf(tab.bytes, areas, codec, hidden);
     if (c.current !== tab) return false;
     await c.replaceContent(tab, bytes, Array.from({ length: tab.doc.numPages }, (_, i) => i), c.viewer.current);
     c.redactor.forget(tab.doc);
