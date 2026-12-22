@@ -16,7 +16,9 @@ Appen het tidligere Blad. Mål som er lagret i PDF-er med Blad, leses som før.
 | Faner | Hvert dokument åpnes i sin egen fane, i samme vindu, også når du dobbeltklikker flere PDF-er i Utforsker. Hver fane husker side, zoom, rotasjon og mål. **Ctrl+Tab** / **Ctrl+Shift+Tab** (eller Ctrl+PageDown/PageUp) bytter fane, **Ctrl+W** eller midtre musetast lukker. En prikk på fanen viser at noe ikke er lagret, og ArkiPDF spør før slike faner lukkes. Dra fanene for å endre rekkefølgen |
 | Flere vinduer | Høyreklikk en fane og velg **Åpne i nytt vindu** for å flytte den til et eget vindu (fanen må være lagret først). Fra Utforsker: høyreklikk en PDF og velg **Åpne i nytt ArkiPDF-vindu** (i Windows 11 under «Vis flere alternativer»). Filer som åpnes vanlig, havner som faner i vinduet du sist brukte |
 | Presentere i fullskjerm | **Ctrl+L** (eller F5). Se [Presentasjon](#presentasjon) |
-| Slå sammen flere PDF-er | **Ctrl+M**. Velg filer (også bilder, som blir en side hver) og sett rekkefølgen. Resultatet vises før det lagres, så du kan se over sidene og justere med «Sorter sider» (knappen «Bruk» tar endringene i bruk); **Ctrl+S** lagrer. Hver fil får et bokmerke med filnavnet. Resultatet åpnes i en ny fane. Fra Utforsker: marker PDF-ene, høyreklikk og velg **Send til → ArkiPDF – slå sammen PDF-er** (i Windows 11 under «Vis flere alternativer») |
+| Slå sammen flere PDF-er | **Ctrl+M**. Velg filer (også bilder, som blir en side hver) og sett rekkefølgen. Resultatet vises før det lagres, så du kan se over sidene og justere med «Sorter sider» (knappen «Bruk» tar endringene i bruk); **Ctrl+S** lagrer. Hver fil får et bokmerke med filnavnet, og lag som er slått av, forblir av. Resultatet åpnes i en ny fane. Fra Utforsker: marker filene (PDF, bilder, Word, Excel og PowerPoint), høyreklikk og velg **Slå sammen med ArkiPDF** (i Windows 11 under «Vis flere alternativer»). Er det flere enn 15, bruk **Send til → ArkiPDF – slå sammen PDF-er** |
+| Tegninger som eksporteres på nytt | Skriver et annet program fila på nytt mens den er åpen, lastes den nye utgaven inn når du går tilbake til ArkiPDF, på samme side og med samme zoom. Har du noe som ikke er lagret, beholdes det, og ArkiPDF spør før fila overskrives |
+| Passordbeskyttede PDF-er | Kan leses, måles i og skrives ut. Mål, markeringer og andre endringer kan ikke lagres i dem; ArkiPDF sier fra når du åpner et verktøy |
 | Endre rekkefølge på sider | Dra miniatyrene i sidepanelet dit du vil ha dem. Ctrl-klikk og Shift-klikk velger flere sider, som dras samlet. **Delete** sletter valgte sider, og **Ctrl+Z** angrer. Endringene gjelder med én gang, men skrives til fila først når du lagrer: fanen får en prikk, og stripa over dokumentet har **Lagre** (Ctrl+S), **Lagre som…** (Ctrl+Shift+S) og **Forkast**. Mål følger sidene sine |
 | Sortere i rutenett | **Ctrl+K** (**Dokument › Sorter sider**) viser alle sidene i et rutenett med store miniatyrer, der du også kan rotere (Ctrl+R). **Bruk** tar endringene i bruk og går tilbake til vanlig visning; de lagres som over |
 | Redusere filstørrelsen | **Dokument › Reduser filstørrelse…**. Dialogen viser først hva som tar plass i fila (bilder, tekst og vektorgrafikk, fonter, metadata), så du ser hva det er å hente. **Minst mulig** skalerer bildene ned til 100 dpi med hardere komprimering og fjerner metadata og programdata som ikke vises (f.eks. XMP som InDesign legger på hvert bilde, og miniatyrer); **Skjerm og e-post** skalerer bildene ned til 150 dpi slik de står på arket; **Utskrift** til 300 dpi. Linjer, tekst og mål er vektorer og røres ikke. Like bilder og fonter (vanlig i sammenslåtte sett) lagres bare én gang, og ubrukte objekter fjernes. Resultatet vises før det lagres, og Ctrl+Z angrer |
@@ -29,7 +31,7 @@ Appen het tidligere Blad. Mål som er lagret i PDF-er med Blad, leses som før.
 | Signere | I **Merk**, velg **Signatur** (**N**). Tegn signaturen eller hent den fra et bilde, og klikk der den skal stå. Se [Signatur](#signatur) |
 | Redigere tekst | **E** (knappen **Rediger**). Se [Redigere tekst](#redigere-tekst) |
 | Sladde | Verktøyet **Sladd**. Innholdet fjernes fra fila for godt når du låser sladdingen. Se [Sladding](#sladding) |
-| Word, Excel og PowerPoint til PDF | Åpne eller dra inn dokumentet (også i **Slå sammen**). Office på PC-en gjør det om i bakgrunnen, uten å vise vinduer; finnes ikke Office, brukes LibreOffice hvis det er installert. Resultatet vises før det lagres |
+| Word, Excel og PowerPoint til PDF | Velg **Office til PDF…** på startsiden, åpne eller dra inn dokumentet (også i **Slå sammen**), eller høyreklikk det i Utforsker og velg **Gjør om til PDF med ArkiPDF** (i Windows 11 under «Vis flere alternativer»). Makroer kjøres ikke. Office på PC-en gjør det om i bakgrunnen, uten å vise vinduer; finnes ikke Office, brukes LibreOffice hvis det er installert. Resultatet vises før det lagres |
 | Fylle ut skjemaer | Klikk i feltene og skriv. Se [Skjemaer](#skjemaer) |
 
 ### Verktøylinja
@@ -219,9 +221,15 @@ og trykk Delete for å fjerne det), og trykk **Lås sladding**.
   vedlegg, skript og automatiske handlinger, og bokmerker. Dialogen viser hva
   dokumentet faktisk har. Bokmerker er ikke valgt fra start, men fjern dem hvis
   titlene kan avsløre det du sladder. Valgene huskes til neste gang.
-- Skjulte kopier fjernes også: miniatyrbilder av sidene, Illustrator-data og
-  alt i fila som ikke lenger brukes.
+- Skjulte kopier fjernes også: miniatyrbilder av sidene, Illustrator-data,
+  skjemadata i XFA, svar og popup-vinduer til kommentarer som fjernes, tekst for
+  skjermlesere som beskriver det sladdede, og alt i fila som ikke lenger brukes.
+- Skannede tegninger: bare området fjernes fra skanningen. Resten beholdes i
+  samme oppløsning. Bilder ArkiPDF ikke kan lese (f.eks. JPEG i CMYK), fjernes
+  helt når et område berører dem.
 - Ctrl+Z angrer til du lagrer. Bruk **Lagre som…**, så beholder du originalen.
+- Lagrer du mens områder er valgt, men ikke låst, advarer ArkiPDF: innholdet
+  står da fortsatt i fila.
 - **Sladding i to trinn (til vurdering):** trykk **Til vurdering…** i stedet
   for **Lås sladding**. Merkingene lagres da i en kopi av fila som forslag til
   sladding, uten at noe fjernes, slik «Merk for sladding» i Acrobat. Mottakeren
@@ -401,6 +409,7 @@ at repoet er offentlig; ellers skjer det ingenting. Uten nett merkes den ikke.
 │   ├── textedit-pdf.ts tolking av innholdsstrømmer og utskifting av tekst
 │   ├── fonts.ts     fra fontnavn i PDF-en til fontfil i Windows
 │   ├── redact.ts    «Sladd»: merking av områder og søk
+│   ├── imagedecode.ts dekoding av skannede bilder (CCITT, JBIG2, JPEG 2000) ved sladding
 │   ├── redact-pdf.ts fjerning av tekst, bilder, figurer og kommentarer i områdene, sladdemerker
 │   ├── redact-geom.ts kutting av streker og flater ved kanten av et område
 │   └── platform.ts  fil- og vindusfunksjoner (Tauri, med nettleser-reserve)

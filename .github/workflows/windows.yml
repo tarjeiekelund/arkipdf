@@ -51,6 +51,19 @@ jobs:
       - name: Selvtest av PDF-redigering
         run: npm test
 
+      - name: Selvtest av grensesnittet
+        shell: bash
+        # Playwright installeres utenfor prosjektet, så pakkene appen bygges med er de fra package-lock.json.
+        run: |
+          mkdir -p "$RUNNER_TEMP/ui"
+          npm install --prefix "$RUNNER_TEMP/ui" playwright@1.63.0
+          node "$RUNNER_TEMP/ui/node_modules/playwright/cli.js" install --only-shell chromium
+          NODE_PATH="$RUNNER_TEMP\\ui\\node_modules" npm run test:ui
+
+      - name: Selvtest av flytting av innstillinger
+        shell: bash
+        run: rustc --edition 2021 --test src-tauri/src/migrate.rs -o "$RUNNER_TEMP/migrate-test.exe" && "$RUNNER_TEMP/migrate-test.exe"
+
       - name: Bygg installer
         if: ${{ env.RELEASE_TAG == '' }}
         run: npx tauri build

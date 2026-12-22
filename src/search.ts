@@ -122,7 +122,9 @@ export class Search {
             if (item.hasEOL && !text.endsWith(" ")) text += " ";
           }
           return { starts, text };
-        });
+        })
+        // En side som ikke kan leses, skal ikke stoppe søket i resten.
+        .catch(() => ({ starts: [], text: "" }));
       this.texts.set(i, p);
     }
     return p;

@@ -12,6 +12,7 @@ import {
   PDFDocument,
   PDFHexString,
   PDFName,
+  PDFNumber,
   PDFRef,
   PDFString,
   StandardFonts,
@@ -71,6 +72,8 @@ export interface StoredMeasurement {
 
 export interface MeasureFileData {
   scales: Map<number, PdfScaleRegion[]>;
+  /** Sider med `UserUnit` (én enhet er så mange punkter på arket). */
+  userUnits: Map<number, number>;
   measurements: StoredMeasurement[];
   pageScales: Map<number, ScaleData>;
   defaultScale: ScaleData | null;
@@ -101,7 +104,10 @@ export async function readMeasureData(bytes: Uint8Array): Promise<MeasureFileDat
   const scales = await readPdfScales(bytes);
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
   const measurements: StoredMeasurement[] = [];
+  const userUnits = new Map<number, number>();
   doc.getPages().forEach((page, index) => {
+    const unit = page.node.lookup(PDFName.of("UserUnit"));
+    if (unit instanceof PDFNumber && unit.asNumber() > 0 && unit.asNumber() !== 1) userUnits.set(index, unit.asNumber());
     const annots = page.node.Annots();
     if (!annots) return;
     for (let i = 0; i < annots.size(); i++) {
@@ -138,7 +144,7 @@ export async function readMeasureData(bytes: Uint8Array): Promise<MeasureFileDat
       /* ignorer */
     }
   }
-  return { scales, measurements, pageScales, defaultScale };
+  return { scales, userUnits, measurements, pageScales, defaultScale };
 }
 
 function validScale(s: unknown): ScaleData | null {

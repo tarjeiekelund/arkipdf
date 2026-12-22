@@ -17,6 +17,14 @@ interface Mark extends RedactArea {
   id: number;
 }
 
+/** Merkingene i et dokument, og områdene slik de står i fila (null: ingen forslag i fila). */
+export interface RedactState {
+  marks: RedactArea[];
+  file: RedactArea[] | null;
+}
+
+const copyArea = (a: RedactArea): RedactArea => ({ page: a.page, rect: [...a.rect] as Rect });
+
 interface Layer {
   el: HTMLDivElement;
   svg: SVGSVGElement;
@@ -42,7 +50,7 @@ export class Redactor {
   private textPress = false;
   private toolBefore: "select" | "hand" = "select";
   /** Merkingene slik de står i fila som sladdemerker (for å se om de er endret). */
-  private fileMarks = new WeakMap<PDFDocumentProxy, string>();
+  private fileMarks = new WeakMap<PDFDocumentProxy, RedactArea[]>();
   private applyBtn: HTMLButtonElement;
   private reviewBtn: HTMLButtonElement;
   private status: HTMLSpanElement;
@@ -117,13 +125,51 @@ export class Redactor {
   reviewChanges(doc: PDFDocumentProxy): RedactArea[] | null {
     const inFile = this.fileMarks.get(doc);
     const marks = this.marksByDoc.get(doc) ?? [];
-    if (inFile === undefined || inFile === signature(marks)) return null;
-    return marks.map((m) => ({ page: m.page, rect: [...m.rect] as Rect }));
+    if (inFile === undefined || signature(inFile) === signature(marks)) return null;
+    return marks.map(copyArea);
   }
 
-  /** Merkinger som ikke er sladdet ennå (for å spørre før fanen lukkes). */
+  /** Antall områder der sladdingen ikke er låst: innholdet under står fortsatt i dokumentet. */
   pendingFor(doc: PDFDocumentProxy): number {
     return this.marksByDoc.get(doc)?.length ?? 0;
+  }
+
+  /** Områder som bare er valgt her, og ikke står som forslag i fila. */
+  unlockedFor(doc: PDFDocumentProxy): number {
+    return this.inReview(doc) ? 0 : this.pendingFor(doc);
+  }
+
+  /** Merkingene i dokumentet, for å ta dem med til en ny utgave av det (se `restore`). */
+  snapshot(doc: PDFDocumentProxy): RedactState {
+    return { marks: (this.marksByDoc.get(doc) ?? []).map(copyArea), file: this.fileMarks.get(doc)?.map(copyArea) ?? null };
+  }
+
+  /**
+   * Setter merkingene i en ny utgave av dokumentet. `order` er den gamle indeksen til
+   * hver side i den nye utgaven, når sidene er flyttet eller slettet.
+   */
+  restore(doc: PDFDocumentProxy, state: RedactState, order?: number[]): void {
+    const move = (areas: RedactArea[]) => (order ? order.flatMap((src, page) => areas.filter((a) => a.page === src).map((a) => ({ ...copyArea(a), page }))) : areas.map(copyArea));
+    const marks = move(state.marks);
+    // Uten noe å ta med leses merkene i fila på vanlig måte.
+    if (!marks.length && !state.file) return;
+    if (state.file) return this.seed(doc, marks, move(state.file));
+    this.marksByDoc.set(doc, marks.map((a) => ({ ...a, id: this.nextId++ })));
+    this.shown(doc);
+  }
+
+  /** Sladdingen er låst: merkingene er brukt opp. */
+  forget(doc: PDFDocumentProxy): void {
+    this.marksByDoc.set(doc, []);
+    this.fileMarks.delete(doc);
+    this.shown(doc);
+  }
+
+  private shown(doc: PDFDocumentProxy): void {
+    if (this.doc !== doc) return;
+    this.selected = null;
+    this.redrawAll();
+    this.refreshBar();
   }
 
   /**
@@ -150,10 +196,10 @@ export class Redactor {
       });
   }
 
-  /** Merkingene til et dokument der områdene står som sladdemerker i fila. */
-  seed(doc: PDFDocumentProxy, areas: RedactArea[]): void {
-    this.marksByDoc.set(doc, areas.map((a) => ({ page: a.page, rect: [...a.rect] as Rect, id: this.nextId++ })));
-    this.fileMarks.set(doc, signature(areas));
+  /** Merkingene til et dokument med sladdemerker i fila (`inFile`, når merkingene er endret siden). */
+  seed(doc: PDFDocumentProxy, areas: RedactArea[], inFile = areas): void {
+    this.marksByDoc.set(doc, areas.map((a) => ({ ...copyArea(a), id: this.nextId++ })));
+    this.fileMarks.set(doc, inFile.map(copyArea));
     // Merkene i fila tegnes ikke; merkingene her viser dem (og endringer i dem) i stedet.
     void hideRedactAnnotations(doc)
       .then((hidden) => {
@@ -162,10 +208,7 @@ export class Redactor {
         this.onFileMarksHidden(doc);
       })
       .catch(() => {});
-    if (this.doc !== doc) return;
-    this.selected = null;
-    this.redrawAll();
-    this.refreshBar();
+    this.shown(doc);
   }
 
   toggle(): void {
@@ -221,7 +264,7 @@ export class Redactor {
     this.applyBtn.disabled = !n;
     this.applyBtn.querySelector("span")!.textContent = n ? `Lås sladding (${n})` : "Lås sladding";
     const inFile = this.doc ? this.fileMarks.get(this.doc) : undefined;
-    const changed = inFile !== undefined && inFile !== signature(this.marks);
+    const changed = inFile !== undefined && signature(inFile) !== signature(this.marks);
     // Til vurdering: når det er noe å lagre, eller merkene i fila skal endres.
     this.reviewBtn.disabled = inFile === undefined ? !n : !changed;
     this.reviewBtn.querySelector("span")!.textContent = inFile === undefined ? "Til vurdering…" : "Lagre forslaget";

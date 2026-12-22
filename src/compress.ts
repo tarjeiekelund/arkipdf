@@ -1,6 +1,7 @@
 // «Reduser filstørrelse»: skalerer ned bilder til oppløsningen de faktisk vises
 // i på arket, fjerner duplikater og ubrukte objekter. Vektorgrafikk og tekst
 // røres ikke, så tegningene er like skarpe som før.
+import type { ImageDecoder } from "./imagedecode.ts";
 import {
   PDFArray,
   PDFDict,
@@ -43,6 +44,8 @@ export interface ImageCodec {
   resize(src: ImageSource, w: number, h: number): Promise<Uint8ClampedArray>;
   /** Koder RGBA som JPEG. */
   jpeg(rgba: Uint8ClampedArray, w: number, h: number, quality: number): Promise<Uint8Array>;
+  /** Leser CCITT, JBIG2 og JPEG 2000 (brukes av sladdingen). Mangler den, kan de ikke leses. */
+  decode?: ImageDecoder;
 }
 
 export interface CompressStats {

@@ -37,16 +37,26 @@ export interface KeyContext {
   refresh(): void;
 }
 
+const scrollKeys: Record<string, number> = { PageDown: 1, PageUp: -1, ArrowDown: 1, ArrowUp: -1 };
+
 const typing = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
+
+/**
+ * Nettleserdelen i Windows har egne taster. Ctrl+R og F5 laster programmet på nytt, og
+ * da er alt som ikke er lagret borte; de andre åpner nettleserens egne vinduer.
+ */
+function browserKey(e: KeyboardEvent): boolean {
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey || e.metaKey) return ["r", "p", "f", "g", "j", "u", "h", "n", "t", "o", "s"].includes(k) && !(e.altKey && k.length === 1);
+  return ["f3", "f5", "f7", "browserback", "browserforward", "browserrefresh"].includes(k) || (e.altKey && (k === "arrowleft" || k === "arrowright"));
+}
 
 export function installKeyboard(c: KeyContext): void {
   const { viewer, search, sidebar, markup, pageInput } = c;
   window.addEventListener("keydown", (e) => {
     const current = c.current();
     const organizer = c.organizer();
-    // Aldri la nettleserdelen skrive ut selve programvinduet.
-    const printKey = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p";
-    if (printKey) e.preventDefault();
+    if (browserKey(e)) e.preventDefault();
     if (c.presenting() || document.querySelector(".backdrop")) return;
     if (organizer) {
       if (organizer.handleKey(e)) e.preventDefault();
@@ -103,6 +113,8 @@ export function installKeyboard(c: KeyContext): void {
     else if (e.key === " " && !(e.target instanceof HTMLButtonElement)) viewer.handleSpace(e);
     else if (e.key === "Home") viewer.goToPage(0);
     else if (e.key === "End") viewer.goToPage(viewer.pageCount - 1);
+    // Etter et klikk på en knapp eller en miniatyr er fokus der, men tastene gjelder fortsatt dokumentet.
+    else if (scrollKeys[e.key] && !viewer.el.contains(document.activeElement)) viewer.el.scrollBy({ top: scrollKeys[e.key] * (e.key.startsWith("Page") ? viewer.el.clientHeight * 0.9 : 40) });
     // Piltaster blar side, men ruller sidelengs når tegningen er bredere enn vinduet.
     else if (e.key === "ArrowRight" && !scrollsSideways()) viewer.goToPage(viewer.current + 1);
     else if (e.key === "ArrowLeft" && !scrollsSideways()) viewer.goToPage(viewer.current - 1);

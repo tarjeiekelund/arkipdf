@@ -6,6 +6,34 @@ import { normalizeImage } from "./images";
 import { baseName, convertOffice, dirName, joinPath, OFFICE_FILE, pickDocuments, readFile } from "./platform";
 import { busy, button, errorMessage, h, icon, modal, nextFrame, toast } from "./ui";
 
+/** Legger filer til i dialogen som er åpen (null når ingen er åpen). */
+let addToOpen: ((paths: string[]) => void) | null = null;
+let gathered: string[] = [];
+let gatherTimer = 0;
+
+/**
+ * Sammenslåing startet fra Utforsker. Høyreklikkmenyen starter ArkiPDF én gang
+ * per fil som er markert, så filene samles før dialogen åpnes. Kommer noen
+ * senere, legges de til i den. Utforsker sender dem i tilfeldig rekkefølge;
+ * de sorteres etter navn, så «tegning 2» kommer før «tegning 10».
+ */
+export function gatherMerge(paths: string[], onMerged: (bytes: Uint8Array, suggestedPath: string) => void): void {
+  gathered.push(...paths);
+  clearTimeout(gatherTimer);
+  gatherTimer = window.setTimeout(() => {
+    const files = [...new Set(gathered)].sort((a, b) => baseName(a).localeCompare(baseName(b), "nb", { numeric: true }));
+    gathered = [];
+    if (addToOpen) addToOpen(files);
+    else openMergeDialog(files, onMerged);
+  }, 700);
+}
+
+/** Legger filer til i sammenslåingen hvis dialogen er åpen (ellers false). */
+export function addToMerge(paths: string[]): boolean {
+  addToOpen?.(paths);
+  return !!addToOpen;
+}
+
 export function openMergeDialog(initial: string[], onMerged: (bytes: Uint8Array, suggestedPath: string) => void): void {
   const files = [...initial];
   const list = h("ol", { class: "file-list" });
@@ -54,7 +82,7 @@ export function openMergeDialog(initial: string[], onMerged: (bytes: Uint8Array,
   const mergeBtn = button("Slå sammen", "merge", async () => {
     const target = joinPath(dirName(files[0]), "Sammenslått.pdf");
     close();
-    const b = busy("Leser filer…");
+    const b = busy("Leser filer…", true);
     try {
       const loaded = [];
       for (let i = 0; i < files.length; i++) {
@@ -82,12 +110,19 @@ export function openMergeDialog(initial: string[], onMerged: (bytes: Uint8Array,
   const body = h(
     "div",
     { class: "merge" },
-    h("p", { class: "muted" }, "Filene settes sammen i rekkefølgen under. Bilder blir en side hver. Du ser resultatet før du lagrer."),
+    h("p", { class: "muted" }, "Filene settes sammen i rekkefølgen under. Bilder blir en side hver, og dokumenter fra Word, Excel og PowerPoint gjøres om til PDF. Du ser resultatet før du lagrer."),
     list,
     empty,
     button("Legg til filer…", "plus", () => void add()),
   );
-  const close = modal("Slå sammen PDF-er og bilder", body, [button("Avbryt", null, () => close()), mergeBtn]);
+  const close = modal("Slå sammen PDF-er og bilder", body, [button("Avbryt", null, () => close()), mergeBtn], () => {
+    if (addToOpen === append) addToOpen = null;
+  });
+  const append = (paths: string[]) => {
+    files.push(...paths.filter((p) => !files.includes(p)));
+    render();
+  };
+  addToOpen = append;
   render();
   if (!files.length) void add();
 }

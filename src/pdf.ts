@@ -86,16 +86,23 @@ function showStorageWithForms(doc: PDFDocumentProxy): void {
 /** Største antall piksler et lerret får ha (unngår minnesprekk ved kraftig zoom). */
 export const MAX_CANVAS_PIXELS = 16_777_216;
 
+/**
+ * Full adresse til filene pdf.js henter selv. Arbeidstråden ligger i assets/, så en
+ * relativ adresse ville pekt dit, og dekoderne for skannede bilder (CCITT/JBIG2) og
+ * JPEG 2000 ville ikke blitt funnet.
+ */
+export const asset = (dir: string) => new URL(`pdfjs/${dir}/`, document.baseURI).href;
+
 export async function loadPdf(bytes: Uint8Array, password?: string): Promise<PDFDocumentProxy> {
   // pdf.js overfører bufferet til arbeidstråden, så den får en egen kopi.
   const task = pdfjs.getDocument({
     data: bytes.slice(),
     password,
-    cMapUrl: "pdfjs/cmaps/",
+    cMapUrl: asset("cmaps"),
     cMapPacked: true,
-    standardFontDataUrl: "pdfjs/standard_fonts/",
-    wasmUrl: "pdfjs/wasm/",
-    iccUrl: "pdfjs/iccs/",
+    standardFontDataUrl: asset("standard_fonts"),
+    wasmUrl: asset("wasm"),
+    iccUrl: asset("iccs"),
   });
   return task.promise;
 }

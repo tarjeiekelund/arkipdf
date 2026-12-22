@@ -69,6 +69,8 @@ interface Measurement {
 export interface MeasureDoc {
   doc: PDFDocumentProxy | null;
   pdfScales: Map<number, PdfScaleRegion[]>;
+  /** Sider der én enhet i PDF-en er mer enn 1/72" på arket (`UserUnit`, brukes på svært store ark). */
+  userUnits: Map<number, number>;
   pageScale: Map<number, Scale>;
   defaultScale: Scale | null;
   items: Measurement[];
@@ -108,6 +110,7 @@ function newMeasureDoc(doc: PDFDocumentProxy | null): MeasureDoc {
   return {
     doc,
     pdfScales: new Map(),
+    userUnits: new Map(),
     pageScale: new Map(),
     defaultScale: null,
     items: [],
@@ -147,6 +150,7 @@ export function reorderMeasureDoc(st: MeasureDoc, order: number[], doc: PDFDocum
   // Målene som ligger i fila, flytter med sidene sine når dokumentet lagres.
   st.saved = { items: move(st.saved.items), pageScale: remap(st.saved.pageScale), defaultScale: st.saved.defaultScale };
   st.pdfScales = remap(st.pdfScales);
+  st.userUnits = remap(st.userUnits);
   if (!st.items.some((m) => m.id === st.selected)) st.selected = null;
   // Angring av enkeltmål gjelder den gamle siderekkefølgen.
   st.history = [];
@@ -353,10 +357,17 @@ export class Measure {
       .then((data) => {
         // Resultatet hører til dette dokumentet, også om en annen fane vises nå.
         st.pdfScales = data.scales;
-        for (const [page, sc] of data.pageScales) st.pageScale.set(page, sc);
-        st.defaultScale = data.defaultScale;
-        st.items = data.measurements.map((m) => ({ ...m, id: this.nextId++ }));
+        st.userUnits = data.userUnits;
+        // En stor fil tar tid å lese; det som er valgt eller målt i mellomtiden, beholdes.
+        const early = { items: st.items, pageScale: st.pageScale, defaultScale: st.defaultScale };
+        const loaded = data.measurements.map((m) => ({ ...m, id: this.nextId++ }));
+        Object.assign(st, { items: loaded, pageScale: new Map(data.pageScales), defaultScale: data.defaultScale });
         markSaved(st);
+        st.items = [...loaded, ...early.items];
+        st.history = st.history.map((x) => [...loaded, ...x]);
+        for (const [page, sc] of early.pageScale) st.pageScale.set(page, sc);
+        st.defaultScale = early.defaultScale ?? st.defaultScale;
+        st.dirty = measureSignature(st) !== measureSignature(st.saved);
         if (this.s !== st) return;
         this.refreshScaleUi();
         this.redrawAll();
@@ -438,7 +449,7 @@ export class Measure {
         fixed: m.fixed,
         name: m.name,
         color: m.color,
-        metersPerPoint: scale?.metersPerPoint ?? null,
+        metersPerPoint: this.metersPerPoint(m),
         scaleLabel: scale?.label ?? null,
         text: d.main,
         subText: d.sub,
@@ -456,7 +467,7 @@ export class Measure {
     const sides = m.kind === "area" ? n : n - 1;
     return Array.from({ length: sides }, (_, i) => {
       const len = distance(m.points[i], m.points[(i + 1) % n]);
-      return k === null ? formatPaper(len).replace(" på arket", "") : formatLength(len * k, this.unit);
+      return k === null ? formatPaper(len * this.userUnit(m.page)).replace(" på arket", "") : formatLength(len * k, this.unit);
     });
   }
 
@@ -520,8 +531,16 @@ export class Measure {
     return this.s.pageScale.get(page) ?? this.s.defaultScale;
   }
 
-  private metersPerPoint(m: Measurement): number | null {
-    return m.fixed?.metersPerPoint ?? this.scaleFor(m.page)?.metersPerPoint ?? null;
+  /** Meter i virkeligheten per enhet i PDF-en. Målestokk fra PDF-en er allerede oppgitt slik. */
+  private metersPerPoint(m: Pick<Measurement, "fixed" | "page">): number | null {
+    if (m.fixed) return m.fixed.metersPerPoint;
+    const scale = this.scaleFor(m.page);
+    return scale && scale.metersPerPoint * this.userUnit(m.page);
+  }
+
+  /** Punkter (1/72") på arket per enhet i PDF-en; nesten alltid 1. */
+  private userUnit(page: number): number {
+    return this.s.userUnits.get(page) ?? this.layers.get(page)?.geom.userUnit ?? 1;
   }
 
   /** Målestokk fra PDF-en der et nytt mål starter (ellers null: sidens målestokk gjelder). */
@@ -604,15 +623,15 @@ export class Measure {
     this.calibrating = false;
     this.drawing = null;
     this.updateHint();
-    const pts = distance(a, b);
+    const pts = distance(a, b) * this.userUnit(page);
     if (pts < 1) return;
     const input = h("input", { type: "text", inputmode: "decimal", placeholder: "f.eks. 5,4" });
     const unit = h("select", { "aria-label": "Enhet" }, h("option", { value: "m" }, "meter"), h("option", { value: "mm" }, "millimeter"));
     unit.value = this.unit;
     const preview = h("p", { class: "muted" }, " ");
     const read = () => {
-      const n = Number(input.value.replace(",", "."));
-      return n > 0 ? (unit.value === "mm" ? n / 1000 : n) : null;
+      const n = parseNumber(input.value);
+      return n && n > 0 ? (unit.value === "mm" ? n / 1000 : n) : null;
     };
     const update = () => {
       const m = read();
@@ -1028,7 +1047,7 @@ export class Measure {
       toast("Skriv et tall større enn 0", "error");
       return this.drawPreview(d.page);
     }
-    const k = this.fixedAt(d.page, d.points[0])?.metersPerPoint ?? this.scaleFor(d.page)?.metersPerPoint ?? null;
+    const k = this.metersPerPoint({ fixed: this.fixedAt(d.page, d.points[0]), page: d.page });
     if (k === null) {
       toast("Velg målestokk først for å skrive inn mål", "error");
       return this.drawPreview(d.page);
@@ -1433,20 +1452,21 @@ export class Measure {
   // ---------- Verdier ----------
 
   private describe(m: Pick<Measurement, "kind" | "points" | "fixed" | "page">): { main: string; sub?: string; value: number | null; perimeter?: number | null } {
-    const k = m.fixed?.metersPerPoint ?? this.scaleFor(m.page)?.metersPerPoint ?? null;
+    const k = this.metersPerPoint(m);
+    const u = this.userUnit(m.page);
     if (m.kind === "area" || m.kind === "circle") {
       const r = m.kind === "circle" ? distance(m.points[0], m.points[1]) : 0;
       const a = m.kind === "circle" ? Math.PI * r * r : polygonArea(m.points);
       const per = m.kind === "circle" ? 2 * Math.PI * r : pathLength(m.points, true);
       if (k === null) {
-        const cm2 = a * (PAPER_METERS_PER_POINT * 100) ** 2;
-        return { main: `${cm2.toLocaleString("nb-NO", { maximumFractionDigits: 1 })} cm² på arket`, sub: m.kind === "circle" ? `r ${formatPaper(r)}` : undefined, value: null };
+        const cm2 = a * (PAPER_METERS_PER_POINT * u * 100) ** 2;
+        return { main: `${cm2.toLocaleString("nb-NO", { maximumFractionDigits: 1 })} cm² på arket`, sub: m.kind === "circle" ? `r ${formatPaper(r * u)}` : undefined, value: null };
       }
       const sub = m.kind === "circle" ? `r ${formatLength(r * k, this.unit)}` : `omkrets ${formatLength(per * k, this.unit)}`;
       return { main: formatArea(a * k * k), sub, value: a * k * k, perimeter: per * k };
     }
     const len = pathLength(m.points);
-    if (k === null) return { main: formatPaper(len), value: null };
+    if (k === null) return { main: formatPaper(len * u), value: null };
     return { main: formatLength(len * k, this.unit), value: len * k };
   }
 
@@ -1666,7 +1686,7 @@ export class Measure {
    */
   private segLabels(layer: Layer, m: Pick<Measurement, "kind" | "points" | "fixed" | "page" | "color">, id: number | null): HTMLElement[] {
     if (m.kind === "distance") return [];
-    const k = m.fixed?.metersPerPoint ?? this.scaleFor(m.page)?.metersPerPoint ?? null;
+    const k = this.metersPerPoint(m);
     const ppp = this.pointsPerPixel(m.page);
     const n = m.points.length;
     const segs = m.kind === "circle" ? 1 : m.kind === "area" && n >= 3 ? n : n - 1;
@@ -1678,7 +1698,7 @@ export class Measure {
       const b = m.points[(i + 1) % n];
       const len = distance(a, b);
       if (len / ppp < 34) continue;
-      const text = k === null ? formatPaper(len).replace(" på arket", "") : formatLength(len * k, this.unit);
+      const text = k === null ? formatPaper(len * this.userUnit(m.page)).replace(" på arket", "") : formatLength(len * k, this.unit);
       const editable = id !== null && k !== null;
       const el = h(
         "div",
@@ -1781,7 +1801,7 @@ export class Measure {
       for (const s of this.shapes(layer, fake, `m-shape preview${this.calibrating ? " calibrate" : ""}`, this.color, true)) svgs.push(s);
       for (const p of d.points) html.push(this.dot(layer, p, "preview", this.color));
       if (pts.length >= 2) {
-        const desc = this.calibrating ? { main: formatPaper(pathLength(pts)), sub: undefined } : this.describe(fake);
+        const desc = this.calibrating ? { main: formatPaper(pathLength(pts) * this.userUnit(page)), sub: undefined } : this.describe(fake);
         if (!this.calibrating) html.push(...this.segLabels(layer, fake, null));
         const at = closed ? this.labelAt(fake) : (cur ?? pts[pts.length - 1]);
         html.push(this.label(layer, at, { main: desc.main, sub: desc.sub }, `preview${closed ? "" : " at-cursor"}`, this.color));

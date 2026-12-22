@@ -6,7 +6,7 @@ import { store } from "./store";
 import { button, h, icon, logo } from "./ui";
 
 /** Startsiden: nylig åpnede filer først, eller en enkel velkomst. */
-export function startPage(onOpenDialog: () => void, onOpenPath: (path: string) => void): HTMLElement {
+export function startPage(onOpenDialog: () => void, onOpenOffice: () => void, onOpenPath: (path: string) => void): HTMLElement {
   const shortcuts: Array<[string, string]> = [
     ["Ctrl+O", "Åpne"],
     ["Ctrl+M", "Slå sammen"],
@@ -18,15 +18,16 @@ export function startPage(onOpenDialog: () => void, onOpenPath: (path: string) =
   ];
   const keys = h("div", { class: "start-keys" }, ...shortcuts.map(([k, v]) => h("span", {}, h("kbd", {}, k), v)));
   const openBtn = button("Åpne PDF…", "open", onOpenDialog, { primary: true, className: "big" });
+  const officeBtn = button("Office til PDF…", "file", onOpenOffice, { className: "big", title: "Gjør Word-, Excel- og PowerPoint-dokumenter om til PDF" });
   const recent = recentList(onOpenPath);
   // Med nylige filer står de først; ellers er startsiden en enkel velkomst.
   if (recent) {
     return h(
       "div",
       { class: "start" },
-      h("div", { class: "start-head" }, h("span", { class: "start-logo", html: logo() }), h("span", { class: "wordmark start-wordmark", "aria-label": "ArkiPDF" }, "Arki", h("span", { class: "wordmark__pdf" }, "PDF")), h("span", { class: "spacer" }), openBtn),
+      h("div", { class: "start-head" }, h("span", { class: "start-logo", html: logo() }), h("span", { class: "wordmark start-wordmark", "aria-label": "ArkiPDF" }, "Arki", h("span", { class: "wordmark__pdf" }, "PDF")), h("span", { class: "spacer" }), officeBtn, openBtn),
       recent,
-      h("p", { class: "muted start-drop" }, "Dra PDF-er eller bilder inn i vinduet for å åpne dem."),
+      h("p", { class: "muted start-drop" }, "Dra filer inn i vinduet for å åpne dem. Bilder og dokumenter fra Word, Excel og PowerPoint blir gjort om til PDF."),
       keys,
     );
   }
@@ -35,8 +36,8 @@ export function startPage(onOpenDialog: () => void, onOpenPath: (path: string) =
     { class: "empty" },
     h("div", { class: "empty-icon", html: logo() }),
     h("h1", { class: "wordmark", "aria-label": "ArkiPDF" }, "Arki", h("span", { class: "wordmark__pdf" }, "PDF")),
-    h("p", { class: "muted" }, "Åpne en PDF, eller dra en fil inn i vinduet."),
-    openBtn,
+    h("p", { class: "muted" }, "Åpne en PDF, eller dra en fil inn i vinduet. Bilder og dokumenter fra Word, Excel og PowerPoint blir gjort om til PDF."),
+    h("div", { class: "empty-actions" }, openBtn, officeBtn),
     keys,
   );
 }

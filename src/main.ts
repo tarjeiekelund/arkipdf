@@ -6,19 +6,22 @@ import { normalizeImage } from "./images";
 import { openExportDialog, type ExportFormat } from "./export";
 import { copyMarkupDoc, Markup, reorderMarkupDoc } from "./markup";
 import { copyMeasureDoc, Measure, reorderMeasureDoc } from "./measure";
-import { openMergeDialog } from "./merge";
+import { addToMerge, gatherMerge, openMergeDialog } from "./merge";
 import { Organizer } from "./organize";
 import { loadPdf, pdfjs, ThumbCache, type PDFDocumentProxy } from "./pdf";
 import {
   baseName,
   confirmDialog,
+  fileStamp,
   isTauri,
   listScreens,
   onCloseRequested,
   onFilesDropped,
   convertOffice,
+  pickOffice,
   OFFICE_FILE,
   onLaunchFiles,
+  onWindowFocus,
   openFile,
   readSystemFont,
   openUrl,
@@ -40,7 +43,7 @@ import { store } from "./store";
 import { Sidebar } from "./sidebar";
 import { TabBar } from "./tabs";
 import { installKeyboard } from "./keyboard";
-import { hasUnsaved, setReviewPending, unsavedReasons, type App, type Mode, type OpenDoc, type OpenOptions } from "./app";
+import { closeReasons, hasUnsaved, setReviewPending, setUnlockedAreas, type App, type Mode, type OpenDoc, type OpenOptions } from "./app";
 import { applyRedaction, initRedactionFlow, markRedactionForReview } from "./redaction-flow";
 import { bakeForms, initSaving, saveAnnotations, saveDoc, saveFlattened, unsavedBar, updateDocBar, withPending } from "./saving";
 import { forgetFile, recentFiles, rememberFile, rememberPage, rememberThumb, startPage } from "./recent";
@@ -76,6 +79,7 @@ const app: App = {
   },
   openPath: (path, opts) => openPath(path, opts),
   closeTab: (tab) => closeTab(tab),
+  tabFor: (path) => tabs.find((t) => !t.unsaved && samePath(t.path, path)),
   replaceContent: (tab, bytes, order, focus) => replaceContent(tab, bytes, order, focus),
   showCurrent: () => showCurrent(),
   updateTitle: () => updateTitle(),
@@ -94,6 +98,7 @@ redactor.onChange = () => refresh();
 redactor.onApply = (areas) => applyRedaction(areas);
 redactor.onMarkForReview = (areas) => markRedactionForReview(areas);
 setReviewPending((t) => !!redactor.reviewChanges(t.doc));
+setUnlockedAreas((t) => redactor.unlockedFor(t.doc));
 redactor.onMarks = (doc, areas) => {
   if (current?.doc === doc) sidebar.showMarks(areas);
 };
@@ -124,23 +129,37 @@ markup.onSaveLocked = () => saveFlattened();
 function toggleMeasure(): void {
   closeModes(measure);
   measure.toggle();
+  if (measure.active) void warnProtected();
 }
 
 function toggleMarkup(): void {
   closeModes(markup);
   markup.toggle();
+  if (markup.active) void warnProtected();
 }
 
 function toggleTextEdit(): void {
   closeModes(textEdit);
   textEdit.toggle();
+  if (textEdit.active) void warnProtected();
 }
 
 function toggleRedact(): void {
   closeModes(redactor);
   redactor.toggle();
+  if (redactor.active) void warnProtected();
 }
 
+
+/** Dokumenter det er sagt fra om (se `warnProtected`). */
+const warnedProtected = new WeakSet<PDFDocumentProxy>();
+/** En kryptert PDF kan ikke skrives med endringer. Si fra når et verktøy åpnes, ikke først når det lagres. */
+async function warnProtected(): Promise<void> {
+  const doc = current?.doc;
+  if (!doc || warnedProtected.has(doc) || !(await doc.getPermissions().catch(() => null))) return;
+  warnedProtected.add(doc);
+  if (current?.doc === doc) toast("Denne PDF-en er passordbeskyttet eller låst for endring. Du kan måle og merke i den, men det kan ikke lagres i fila.", "error");
+}
 
 /** Lukker de andre verktøyene (bare ett er på om gangen). */
 function closeModes(keep?: Mode): void {
@@ -220,7 +239,7 @@ const sidebar = new Sidebar({
   onChange: () => refresh(),
 });
 const content = h("section", { class: "content" });
-const dropOverlay = h("div", { class: "drop-overlay" }, h("div", {}, "Slipp PDF-en her"));
+const dropOverlay = h("div", { class: "drop-overlay" }, h("div", {}, "Slipp PDF, bilde eller Office-fil her"));
 root.append(tabBar.el, toolbar.el, h("main", {}, sidebar.el, content), dropOverlay);
 
 // ---------- Oppdatering av tilstand ----------
@@ -312,7 +331,7 @@ async function loadWithPassword(bytes: Uint8Array, name: string): Promise<PDFDoc
 
 /** Før vinduet lukkes: spør hvis noen faner har noe som ikke er lagret. */
 async function confirmQuit(): Promise<boolean> {
-  const names = tabs.filter(hasUnsaved).map((t) => `• ${t.name}: ${unsavedReasons(t).join(" og ")}`);
+  const names = tabs.filter((t) => closeReasons(t).length).map((t) => `• ${t.name}: ${closeReasons(t).join(" og ")}`);
   if (organizer?.dirty && current && !hasUnsaved(current)) names.push(`• ${current.name} (siderekkefølge)`);
   if (!names.length) return true;
   return confirmDialog(`Dette er ikke lagret:\n\n${names.join("\n")}\n\nLukke ArkiPDF likevel?`);
@@ -324,7 +343,22 @@ async function openDialog(): Promise<void> {
 
 /** Åpner flere filer, hver i sin fane (én om gangen, så den siste vises til slutt). Bilder blir PDF-er. */
 async function openPaths(paths: string[]): Promise<void> {
-  for (const p of paths) await (IMAGE_FILE.test(p) ? openImage(p) : OFFICE_FILE.test(p) ? openOffice(p) : openPath(p));
+  // Flere filer valgt i Utforsker kommer hver for seg; de venter på tur.
+  const run = opening.then(async () => {
+    for (const p of paths) await (IMAGE_FILE.test(p) ? openImage(p) : OFFICE_FILE.test(p) ? openOffice(p) : openPath(p));
+  });
+  opening = run.catch(() => {});
+  await run;
+}
+let opening: Promise<void> = Promise.resolve();
+
+/** «Office til PDF…» på startsiden. */
+async function openOfficeDialog(): Promise<void> {
+  try {
+    await openPaths(await pickOffice());
+  } catch (e) {
+    toast(errorMessage(e), "error");
+  }
 }
 
 /** Gjør et Word-, Excel- eller PowerPoint-dokument om til PDF (med Office på PC-en) og åpner resultatet. */
@@ -362,17 +396,20 @@ const samePath = (a: string, b: string) => (isTauri ? a.toLowerCase() === b.toLo
 async function openPath(path: string, opts: OpenOptions = {}): Promise<void> {
   const { page: startPage, bytes: preloaded, unsaved = false, replace = false } = opts;
   if (!replace && !unsaved) {
-    const open = tabs.find((t) => !t.unsaved && samePath(t.path, path));
+    const open = app.tabFor(path);
     if (open) {
       activate(open);
+      await checkDisk();
       if (startPage !== undefined) viewer.goToPage(startPage);
       return;
     }
   }
+  if (organizer?.dirty && !(await confirmDialog(`Du har endringer i siderekkefølgen som ikke er tatt i bruk. Forkaste dem og åpne ${baseName(path)}?`))) return;
   closeOrganizer();
   const loading = h("div", { class: "loading" }, h("div", { class: "spinner" }), `Åpner ${baseName(path)}…`);
   content.replaceChildren(loading);
   try {
+    const stamp = unsaved ? null : await fileStamp(path);
     const file = preloaded ? { path, name: baseName(path), bytes: preloaded } : await openFile(path);
     const doc = await loadWithPassword(file.bytes, file.name);
     if (!doc) {
@@ -385,7 +422,7 @@ async function openPath(path: string, opts: OpenOptions = {}): Promise<void> {
     // En ny versjon av samme dokument beholder zoom og rotasjon; en ny fil får standard zoom.
     const z = store.get("zoom");
     const view = old ? { page, zoom: viewer.zoomMode, rotation: viewer.rotation } : { page, zoom: (z === "width" || z === "page" ? z : "auto") as ZoomMode, rotation: 0 };
-    const tab: OpenDoc = { ...file, doc, thumbs: new ThumbCache(doc, 320), unsaved, view, measure: null, markup: null, formsDirty: false, signed: !unsaved && isSigned(file.bytes), modified: false, pageHistory: [] };
+    const tab: OpenDoc = { ...file, doc, thumbs: new ThumbCache(doc, 320), unsaved, view, measure: null, markup: null, formsDirty: false, signed: !unsaved && isSigned(file.bytes), modified: false, stamp, pageHistory: [] };
     if (old && tabs.includes(old)) {
       tabs[tabs.indexOf(old)] = tab;
       old.thumbs.dispose();
@@ -419,6 +456,55 @@ function leaveCurrent(): void {
   current.doc.cleanup().catch(() => {});
 }
 
+let checking = false;
+/** Fila som er endret på disken mens fanen har noe ulagret, og som det er sagt fra om. */
+let warned = "";
+/**
+ * Er fila skrevet på nytt av et annet program (f.eks. en tegning som er eksportert igjen),
+ * lastes den nye utgaven inn. Har fanen noe som ikke er lagret, sies det bare fra.
+ */
+async function checkDisk(): Promise<void> {
+  const tab = current;
+  const idle = () => current === tab && !organizer && !presentation?.active && !document.querySelector(".backdrop");
+  if (checking || !tab?.stamp || tab.unsaved || !idle()) return;
+  checking = true;
+  try {
+    let stamp = await fileStamp(tab.path);
+    if (!stamp || stamp === tab.stamp) return;
+    // Vent til programmet er ferdig med å skrive den.
+    for (let i = 0; ; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      const now = await fileStamp(tab.path);
+      if (now === stamp) break;
+      if (!now || i > 10) return;
+      stamp = now;
+    }
+    if (!idle() || stamp === tab.stamp) return;
+    if (closeReasons(tab).length) {
+      if (warned === stamp) return;
+      warned = stamp;
+      toast(`«${tab.name}» er endret av et annet program. Du har endringer her som ikke er lagret, så den nye utgaven er ikke lastet inn. «Forkast» henter den.`, "info");
+      return;
+    }
+    const { bytes } = await openFile(tab.path);
+    // Halvferdig eller ødelagt: behold den som vises. (En kryptert fil spør om passordet igjen.)
+    const test = await loadPdf(bytes).catch((e) => e);
+    if (test instanceof Error && !(test instanceof pdfjs.PasswordException)) return;
+    if (!(test instanceof Error)) void test.loadingTask.destroy();
+    if (!idle() || closeReasons(tab).length) return;
+    const mode = modes.find((m) => m.active);
+    // Ingen kan bytte fane mens den nye utgaven settes inn.
+    const b = busy(`Laster inn ny utgave av ${tab.name}…`);
+    await openPath(tab.path, { page: viewer.current, bytes, replace: true }).finally(b.done);
+    if (mode && !mode.active) ({ measure: toggleMeasure, markup: toggleMarkup, textEdit: toggleTextEdit, redact: toggleRedact })[mode === measure ? "measure" : mode === markup ? "markup" : mode === textEdit ? "textEdit" : "redact"]();
+    toast(`«${tab.name}» er endret av et annet program. Den nye utgaven er lastet inn.`, "info");
+  } catch {
+    /* Ikke tilgjengelig nå (f.eks. nettverk): behold den som vises. */
+  } finally {
+    checking = false;
+  }
+}
+
 /** Viser en annen fane. */
 function activate(tab: OpenDoc): void {
   if (tab === current || organizer || presentation?.active) return;
@@ -426,14 +512,14 @@ function activate(tab: OpenDoc): void {
   current = tab;
   void updateTitle();
   showCurrent();
+  void checkDisk();
 }
 
 /** Lukker en fane (spør først hvis noe ikke er lagret). */
 async function closeTab(tab: OpenDoc): Promise<void> {
   if (organizer) return;
-  if ((tab.unsaved || tab.modified) && !(await confirmDialog(`«${tab.name}» ${tab.unsaved ? "er ikke lagret" : "har endringer som ikke er lagret"}. Lukke uten å lagre?\n\n(Velg «Nei» og trykk Ctrl+S for å lagre.)`))) return;
-  const pending = [tab.measure?.dirty && "mål", tab.markup?.dirty && "markeringer", tab.formsDirty && "utfylte skjemafelt"].filter(Boolean).join(" og ");
-  if (!tab.unsaved && !tab.modified && pending && !(await confirmDialog(`«${tab.name}» har ${pending} som ikke er lagret i fila. Lukke likevel?\n\n(Velg «Nei» og trykk Ctrl+S for å lagre.)`))) return;
+  const lost = closeReasons(tab);
+  if (lost.length && !(await confirmDialog(`Dette er ikke lagret i «${tab.name}»:\n\n${lost.map((r) => `• ${r}`).join("\n")}\n\nLukke uten å lagre?\n\n(Velg «Nei» og trykk Ctrl+S for å lagre.)`))) return;
   const i = tabs.indexOf(tab);
   if (i < 0) return;
   tabs.splice(i, 1);
@@ -472,7 +558,7 @@ function updateTitle(): Promise<void> {
 /** Viser fanen som er valgt (eller startsiden) i innholdsfeltet. */
 function showCurrent(): void {
   if (!current) {
-    content.replaceChildren(startPage(() => void openDialog(), (path) => void openPath(path)));
+    content.replaceChildren(startPage(() => void openDialog(), () => void openOfficeDialog(), (path) => void openPath(path)));
     refresh();
     return;
   }
@@ -511,8 +597,10 @@ async function startPresentation(): Promise<void> {
   // Mål og markeringer som ikke er lagret ennå, vises også.
   const { doc, temporary } = await withPending(current);
   presentation = new Presentation(doc, viewer.rotation);
+  const shown = current;
   presentation.onExit = (page) => {
-    viewer.goToPage(page);
+    // Åpnes en ny fil under presentasjonen, er det den som vises etterpå.
+    if (current === shown) viewer.goToPage(page);
     viewer.el.focus();
     if (temporary) void doc.loadingTask.destroy();
   };
@@ -613,10 +701,11 @@ async function changePages(items: PageItem[], focus: number, select: number[] = 
  */
 async function replaceContent(tab: OpenDoc, bytes: Uint8Array, order: number[], focus: number): Promise<void> {
   const doc = await loadPdf(bytes);
-  tab.pageHistory.push({ bytes: tab.bytes, measure: tab.measure ? copyMeasureDoc(tab.measure) : null, markup: tab.markup ? copyMarkupDoc(tab.markup) : null, modified: tab.modified });
+  tab.pageHistory.push({ bytes: tab.bytes, measure: tab.measure ? copyMeasureDoc(tab.measure) : null, markup: tab.markup ? copyMarkupDoc(tab.markup) : null, redact: redactor.snapshot(tab.doc), modified: tab.modified });
   if (tab.pageHistory.length > 30) tab.pageHistory.shift();
   if (tab.measure) reorderMeasureDoc(tab.measure, order, doc);
   if (tab.markup) reorderMarkupDoc(tab.markup, order);
+  redactor.restore(doc, redactor.snapshot(tab.doc), order);
   const old = swapDoc(tab, bytes, doc, focus);
   tab.modified = !tab.unsaved;
   void updateTitle();
@@ -647,6 +736,7 @@ async function undoPages(): Promise<void> {
     if (prev.measure) prev.measure.doc = doc;
     tab.measure = prev.measure;
     tab.markup = prev.markup;
+    redactor.restore(doc, prev.redact);
     const old = swapDoc(tab, prev.bytes, doc, viewer.current);
     tab.modified = prev.modified;
     sidebar.clearSelection();
@@ -717,6 +807,8 @@ function closeOrganizer(): void {
 
 function startMerge(): void {
   if (organizer) return;
+  // Sammenslåingen leser fila fra disken.
+  if (current && isTauri && !current.unsaved && hasUnsaved(current)) toast(`«${current.name}» har endringer som ikke er lagret. Det er den lagrede utgaven som slås sammen.`, "info");
   openMergeDialog(current && isTauri && !current.unsaved ? [current.path] : [], showMerged);
 }
 
@@ -816,9 +908,9 @@ installKeyboard({
 
 onFilesDropped(
   (paths) => {
-    // Filene åpnes i hver sin fane (mens en dialog er åpen: i sammenslåingen, som før).
-    if (document.querySelector(".backdrop")) openMergeDialog(paths, showMerged);
-    else void openPaths(paths);
+    if (!paths.length) return toast("ArkiPDF kan ikke åpne denne filtypen. Den åpner PDF, bilder (JPG, PNG, WebP, GIF, BMP) og dokumenter fra Word, Excel og PowerPoint.", "error");
+    // Er sammenslåingen åpen, legges filene til der. Ellers åpnes de i hver sin fane.
+    if (!addToMerge(paths)) void openPaths(paths);
   },
   (on) => dropOverlay.classList.toggle("show", on),
 );
@@ -830,13 +922,17 @@ onCloseRequested(confirmQuit);
 
 /** Filer fra Utforsker (dobbeltklikk, «Åpne med», «Send til»): åpnes i faner, eller i sammenslåingen. */
 function openLaunched({ files, merge }: { files: string[]; merge: boolean }): void {
-  if (merge && files.length) openMergeDialog(files, showMerged);
+  if (merge && files.length) gatherMerge(files, showMerged);
   else void openPaths(files);
 }
 
+onWindowFocus(() => void checkDisk());
+
 showCurrent();
-void startupFiles().then(openLaunched);
+// ArkiPDF kjører i ett vindu: filer som åpnes mens det er åpent, kommer via
+// onLaunchFiles. Den må lytte før oppstartsfilene hentes, så ingen faller mellom.
+void onLaunchFiles(openLaunched)
+  .then(startupFiles)
+  .then(openLaunched);
 // Litt etter oppstart, så det ikke konkurrerer med å åpne filer.
 setTimeout(() => void checkForUpdates(), 5000);
-// ArkiPDF kjører i ett vindu: filer som åpnes mens det er åpent, kommer hit.
-onLaunchFiles(openLaunched);

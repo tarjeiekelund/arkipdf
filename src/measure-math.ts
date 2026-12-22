@@ -392,7 +392,8 @@ export async function readPdfScales(bytes: Uint8Array): Promise<Map<number, PdfS
       const nums = [0, 1, 2, 3].map((k) => bboxArr.lookupMaybe(k, PDFNumber)?.asNumber() ?? 0);
       const bbox: [number, number, number, number] = [Math.min(nums[0], nums[2]), Math.min(nums[1], nums[3]), Math.max(nums[0], nums[2]), Math.max(nums[1], nums[3])];
       const metersPerPoint = c * perUnit;
-      regions.push({ bbox, metersPerPoint, label: text(measure.lookup(PDFName.of("R"))) || scaleLabel(metersPerPoint) });
+      const unitSize = page.node.lookup(PDFName.of("UserUnit"));
+      regions.push({ bbox, metersPerPoint, label: text(measure.lookup(PDFName.of("R"))) || scaleLabel(metersPerPoint / (unitSize instanceof PDFNumber ? unitSize.asNumber() || 1 : 1)) });
     }
     if (regions.length) result.set(index, regions);
   });

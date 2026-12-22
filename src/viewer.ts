@@ -117,6 +117,12 @@ export class Viewer {
       { root: this.el, rootMargin: "150% 150%" },
     );
 
+    // Bytter man vindu med mellomrom nede, kommer keyup aldri hit.
+    window.addEventListener("blur", () => {
+      this.spacePanned = true;
+      this.handleSpace({ type: "keyup", shiftKey: false });
+    });
+
     let scrollFrame = 0;
     this.el.addEventListener("scroll", () => {
       if (scrollFrame) return;
@@ -523,7 +529,7 @@ export class Viewer {
    * Mellomrom: holdes inne for å dra tegningen rundt. Slippes det uten at
    * man har dratt, blas det en skjermside ned (Shift: opp), som før.
    */
-  handleSpace(e: KeyboardEvent): void {
+  handleSpace(e: Pick<KeyboardEvent, "type" | "shiftKey">): void {
     if (e.type === "keydown") {
       if (!this.spaceHeld) {
         this.spaceHeld = true;

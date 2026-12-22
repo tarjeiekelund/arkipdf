@@ -5,7 +5,7 @@ import type { Markup } from "./markup";
 import type { MeasureDoc } from "./measure";
 import type { Measure } from "./measure";
 import type { PDFDocumentProxy, ThumbCache } from "./pdf";
-import type { Redactor } from "./redact";
+import type { RedactState, Redactor } from "./redact";
 import type { Viewer, ZoomMode } from "./viewer";
 
 /** Et åpent dokument, med egen fane. */
@@ -30,8 +30,10 @@ export interface OpenDoc {
   signed: boolean;
   /** Sidene er flyttet eller slettet siden fila ble lagret; endringen finnes bare i minnet. */
   modified: boolean;
+  /** Utgaven av fila på disken som er lest eller skrevet (se `fileStamp`); null når den er ukjent. */
+  stamp: string | null;
   /** Tidligere versjoner av dokumentet, for å angre sideendringer (Ctrl+Z). */
-  pageHistory: Array<{ bytes: Uint8Array; measure: MeasureDoc | null; markup: MarkupDoc | null; modified: boolean }>;
+  pageHistory: Array<{ bytes: Uint8Array; measure: MeasureDoc | null; markup: MarkupDoc | null; redact: RedactState; modified: boolean }>;
 }
 
 /** Valg når et dokument åpnes (se `openPath` i main.ts). */
@@ -56,6 +58,8 @@ export interface App {
   readonly current: OpenDoc | null;
   openPath(path: string, opts?: OpenOptions): Promise<void>;
   closeTab(tab: OpenDoc): Promise<void>;
+  /** Fanen som har fila åpen, hvis noen. */
+  tabFor(path: string): OpenDoc | undefined;
   /** Bytter ut innholdet i fanen (sideendringer, sladding …); Ctrl+Z angrer. */
   replaceContent(tab: OpenDoc, bytes: Uint8Array, order: number[], focus: number): Promise<void>;
   showCurrent(): void;
@@ -83,6 +87,17 @@ export function unsavedReasons(t: OpenDoc): string[] {
 
 export function hasUnsaved(t: OpenDoc): boolean {
   return unsavedReasons(t).length > 0;
+}
+
+let unlockedAreas: (t: OpenDoc) => number = () => 0;
+export function setUnlockedAreas(fn: (t: OpenDoc) => number): void {
+  unlockedAreas = fn;
+}
+
+/** Det som går tapt når fanen lukkes: det som ikke er lagret, og områder valgt for sladding. */
+export function closeReasons(t: OpenDoc): string[] {
+  const n = unlockedAreas(t);
+  return [...unsavedReasons(t), ...(n ? [`${n} ${n === 1 ? "område" : "områder"} valgt for sladding som ikke er sladdet`] : [])];
 }
 
 /** Det verktøyene (Mål, Merk, Rediger, Sladd) har felles. Bare ett er åpent om gangen. */
