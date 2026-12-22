@@ -6,7 +6,7 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { readRedactMarks, redactPdf, writeRedactMarks } from "../src/redact-pdf.ts";
-import { ccw, cutPolyline, insideInterval, subtractQuad } from "../src/redact-geom.ts";
+import { ccw, cutPolyline, insideInterval, joinArea, subtractQuad } from "../src/redact-geom.ts";
 import { pageContent, parseContent } from "../src/textedit-pdf.ts";
 
 const ttf = readFileSync(new URL("../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf", import.meta.url));
@@ -269,6 +269,21 @@ assert.equal(out2.catalog.get(PDFName.of("PieceInfo")), undefined);
   const lp = await (await getDocument({ data: locked.bytes.slice(), standardFontDataUrl: "node_modules/pdfjs-dist/standard_fonts/" }).promise).getPage(1);
   assert.ok(!(await lp.getTextContent()).items.map((i) => i.str).join("").includes("1 250 000"));
   assert.equal((await lp.getAnnotations()).filter((a) => a.subtype === "Redact").length, 0);
+}
+
+// Områder som overlapper på samme tekstlinje, blir ett; andre linjer og frie områder holdes for seg.
+{
+  const box = (...rect) => ({ rect });
+  const rects = (m) => m.map((x) => x.rect);
+  const line = [box(50, 100, 100, 120)];
+  assert.deepEqual(rects(joinArea(line, box(30, 101, 200, 121), "horizontal")), [[30, 100, 200, 121]]);
+  assert.equal(joinArea(line, box(60, 100, 80, 120), "horizontal"), line, "dekket fra før");
+  assert.equal(joinArea(line, box(50, 82, 100, 102), "horizontal").length, 2, "linja under");
+  assert.equal(joinArea(line, box(110, 100, 150, 120), "horizontal").length, 2, "samme linje, uten overlapp");
+  assert.deepEqual(rects(joinArea([box(0, 0, 40, 20), box(60, 0, 99, 20)], box(30, 0, 70, 20), "horizontal")), [[0, 0, 99, 20]], "binder sammen to");
+  assert.deepEqual(rects(joinArea([box(0, 0, 20, 50)], box(1, 40, 21, 90), "vertical")), [[0, 0, 21, 90]]);
+  assert.equal(joinArea(line, box(90, 100, 150, 120)).length, 2, "fritt område");
+  assert.deepEqual(rects(joinArea(line, box(0, 0, 300, 300))), [[0, 0, 300, 300]], "dekker det gamle");
 }
 
 console.log("sladding: OK");

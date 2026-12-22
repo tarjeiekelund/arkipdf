@@ -2,6 +2,7 @@
 // velge flere, dra for å flytte) og bokmerkene i dokumentet.
 import type { PageItem } from "./edit";
 import type { PDFDocumentProxy, ThumbCache } from "./pdf";
+import type { RedactArea } from "./redact-pdf";
 import { store } from "./store";
 import { h, icon } from "./ui";
 import type { Viewer } from "./viewer";
@@ -37,8 +38,8 @@ export class Sidebar {
   private tabOutline: HTMLButtonElement;
   private drop: HTMLDivElement;
 
-  /** Vist eller skjult (Ctrl+B); huskes. */
-  visible = store.get("sidebar") !== "0";
+  /** Vist eller skjult (Ctrl+B). Vises alltid når programmet starter. */
+  visible = true;
   private tab: Tab = store.get("sidebarTab") === "outline" ? "outline" : "pages";
   private hasOutline = false;
 
@@ -50,6 +51,9 @@ export class Sidebar {
   private anchor = -1;
   private dragged = false;
   private doc: PDFDocumentProxy | null = null;
+  /** Forslag til sladding per side, vist som rammer på miniatyrene. */
+  private marks = new Map<number, RedactArea["rect"][]>();
+  private marksKey = "";
 
   constructor(private readonly o: SidebarOptions) {
     this.list = h("div", { class: "thumb-list" });
@@ -65,7 +69,6 @@ export class Sidebar {
 
   toggle(): void {
     this.visible = !this.visible;
-    store.set("sidebar", this.visible ? "1" : "0");
   }
 
   private setTab(tab: Tab): void {
@@ -104,12 +107,61 @@ export class Sidebar {
     this.items.forEach((el, i) => el.classList.toggle("selected", this.selected.has(i)));
   }
 
+  /**
+   * Viser områdene som er valgt for sladding som rammer på miniatyrene, så de
+   * følger merkingene i verktøyet (også før fila er lagret).
+   */
+  showMarks(areas: RedactArea[]): void {
+    const key = areas.map((a) => `${a.page}:${a.rect.map((v) => v.toFixed(1)).join(",")}`).join("|");
+    if (key === this.marksKey) return;
+    this.marksKey = key;
+    const old = new Set(this.marks.keys());
+    this.marks = new Map();
+    for (const a of areas) {
+      const list = this.marks.get(a.page) ?? [];
+      list.push(a.rect);
+      this.marks.set(a.page, list);
+    }
+    for (const i of new Set([...old, ...this.marks.keys()])) void this.paintMarks(i);
+  }
+
+  private async paintMarks(i: number): Promise<void> {
+    const item = this.items[i];
+    const doc = this.doc;
+    if (!item || !doc) return;
+    const frame = item.querySelector(".thumb-page")!;
+    const rects = this.marks.get(i) ?? [];
+    let layer = frame.querySelector<HTMLElement>(".thumb-marks");
+    if (!rects.length) return void layer?.remove();
+    const vp = (await doc.getPage(i + 1)).getViewport({ scale: 1 });
+    if (this.doc !== doc || this.items[i] !== item) return;
+    if (!layer) frame.append((layer = h("span", { class: "thumb-marks" })));
+    layer.replaceChildren(
+      ...(this.marks.get(i) ?? []).map((r) => {
+        const [x0, y0] = vp.convertToViewportPoint(r[0], r[1]);
+        const [x1, y1] = vp.convertToViewportPoint(r[2], r[3]);
+        const el = h("span", { class: "thumb-mark" });
+        el.style.left = `${(Math.min(x0, x1) / vp.width) * 100}%`;
+        el.style.top = `${(Math.min(y0, y1) / vp.height) * 100}%`;
+        el.style.width = `${(Math.abs(x1 - x0) / vp.width) * 100}%`;
+        el.style.height = `${(Math.abs(y1 - y0) / vp.height) * 100}%`;
+        return el;
+      }),
+    );
+  }
+
+  /** Tegner miniatyrene på nytt (etter `ThumbCache.reset`); de gamle står til de nye er klare. */
+  reloadImages(): void {
+    for (const item of this.items) this.observer?.observe(item);
+  }
+
   /** Miniatyrene for et dokument (lages etter hvert som de rulles fram). */
   build(doc: PDFDocumentProxy | null, thumbs: ThumbCache | null): void {
     this.observer?.disconnect();
     this.items = [];
     this.highlighted = -1;
     this.list.replaceChildren(this.drop);
+    this.doc = doc;
     if (!doc || !thumbs) return;
     this.observer = new IntersectionObserver(
       (entries) => {
@@ -128,7 +180,7 @@ export class Sidebar {
       const item = h(
         "button",
         { class: "thumb-item", "data-index": String(i), type: "button", title: `Side ${i + 1} · dra for å flytte, Ctrl/Shift-klikk for å velge flere, høyreklikk for å lagre som egen PDF, Delete sletter` },
-        h("span", { class: "thumb-img" }, h("img", { alt: "", draggable: "false" })),
+        h("span", { class: "thumb-img" }, h("span", { class: "thumb-page" }, h("img", { alt: "", draggable: "false" }))),
         h("span", { class: "thumb-num" }, String(i + 1)),
       );
       item.addEventListener("click", (e) => {
@@ -163,6 +215,7 @@ export class Sidebar {
     }
     this.list.append(frag);
     this.paintSelection();
+    for (const p of this.marks.keys()) void this.paintMarks(p);
   }
 
   private highlight(i: number): void {

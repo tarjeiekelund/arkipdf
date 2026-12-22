@@ -772,6 +772,15 @@ export class Viewer {
   }
 
   /** Kjører `onTextLayer` på nytt for alle tegnede sider (f.eks. nytt søk). */
+  /** Tegner sidene som vises på nytt (f.eks. når annoteringer er skjult). Det gamle bildet står til det nye er klart. */
+  redrawPages(): void {
+    for (const r of this.rendered.values()) {
+      this.dropDetail(r);
+      r.scale = -1;
+    }
+    this.scheduleRender();
+  }
+
   refreshTextLayers(): void {
     for (const [i, r] of this.rendered) if (r.textReady && r.text) this.onTextLayer?.(i, r.text);
   }

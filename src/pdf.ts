@@ -27,6 +27,62 @@ function annotationOptions(forms?: FormRender | null) {
     : { annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE };
 }
 
+/**
+ * Skjuler sladdemerkene (Redact-annoteringer) i visningen. Merkingene i
+ * sladdeverktøyet tegnes i stedet, så det som vises, alltid er det som blir
+ * lagret, også når et område er fjernet eller flyttet før fila er lagret.
+ * Fila endres ikke. Gjelder ikke sider med skjemafelt (de tegnes uten lagret
+ * tilstand). True hvis noe ble skjult.
+ */
+export async function hideRedactAnnotations(doc: PDFDocumentProxy): Promise<boolean> {
+  const storage = doc.annotationStorage as unknown as {
+    setValue(key: string, value: object): void;
+    resetModified(): void;
+    onSetModified: (() => void) | null;
+  };
+  const ids: string[] = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const annots = (await page.getAnnotations({ intent: "display" })) as Array<{ id: string; subtype?: string }>;
+    for (const a of annots) if (a.subtype === "Redact") ids.push(a.id);
+  }
+  if (!ids.length) return false;
+  showStorageWithForms(doc);
+  // Ikke en endring brukeren har gjort: «skjema er fylt ut» skal ikke slå inn.
+  const hook = storage.onSetModified;
+  let wasClean = false;
+  storage.onSetModified = () => (wasClean = true);
+  try {
+    for (const id of ids) storage.setValue(id, { noView: true });
+  } finally {
+    if (wasClean) storage.resetModified();
+    storage.onSetModified = hook;
+  }
+  return true;
+}
+
+/**
+ * Sider med skjemafelt tegnes med `AnnotationMode.ENABLE_FORMS` (feltene blir
+ * HTML-felt), og da sender pdf.js ikke med det som er skjult i
+ * `annotationStorage`. Her sendes det med også da, så skjulte sladdemerker ikke
+ * tegnes på skjemasider heller. Bruker pdf.js' interne `getRenderingIntent`;
+ * finnes den ikke (annen versjon), tegnes sidene som før.
+ */
+function showStorageWithForms(doc: PDFDocumentProxy): void {
+  type Intent = { renderingIntent: number; cacheKey: string; annotationStorageSerializable: { hash: string } };
+  type Transport = { getRenderingIntent?: (intent: string, mode?: number, ...rest: unknown[]) => Intent; arkiStorageWithForms?: boolean };
+  const transport = (doc as unknown as { _transport?: Transport })._transport;
+  const original = transport?.getRenderingIntent;
+  if (!transport || typeof original !== "function" || transport.arkiStorageWithForms) return;
+  transport.arkiStorageWithForms = true;
+  transport.getRenderingIntent = function (intent, mode, ...rest) {
+    const r = original.call(this, intent, mode, ...rest);
+    if (intent !== "display" || mode !== pdfjs.AnnotationMode.ENABLE_FORMS) return r;
+    const serializable = (doc.annotationStorage as unknown as { serializable: { hash: string } }).serializable;
+    return { ...r, annotationStorageSerializable: serializable, cacheKey: `${r.cacheKey}_${serializable.hash}` };
+  };
+}
+
 /** Største antall piksler et lerret får ha (unngår minnesprekk ved kraftig zoom). */
 export const MAX_CANVAS_PIXELS = 16_777_216;
 
@@ -182,14 +238,24 @@ export class ThumbCache {
   private urls = new Map<number, string>();
   private pending = new Map<number, Promise<string>>();
   private queue = new RenderQueue(2);
+  /** Øker når miniatyrene må tegnes på nytt; bilder fra før det lagres ikke. */
+  private gen = 0;
 
   constructor(private readonly doc: PDFDocumentProxy, private readonly width = 220) {}
+
+  /** Glemmer miniatyrene, så de tegnes på nytt neste gang de trengs. */
+  reset(): void {
+    this.gen++;
+    this.dispose();
+    this.pending.clear();
+  }
 
   get(index: number): Promise<string> {
     const url = this.urls.get(index);
     if (url) return Promise.resolve(url);
     let p = this.pending.get(index);
     if (!p) {
+      const gen = this.gen;
       p = this.queue.run(async () => {
         const page = await this.doc.getPage(index + 1);
         const base = page.getViewport({ scale: 1 });
@@ -199,6 +265,7 @@ export class ThumbCache {
         const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
         canvas.width = canvas.height = 0;
         const u = blob ? URL.createObjectURL(blob) : "";
+        if (gen !== this.gen) return u;
         this.urls.set(index, u);
         this.pending.delete(index);
         return u;

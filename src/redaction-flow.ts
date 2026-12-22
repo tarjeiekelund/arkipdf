@@ -115,17 +115,23 @@ async function redactionDialog(tab: OpenDoc, n: number): Promise<HiddenInfoOptio
 
 /**
  * Sladding i to trinn: lagrer områdene som sladdemerker i fila uten å fjerne noe,
- * så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro). Lagres
- * som en kopi, så originalen ikke endres.
+ * så mottakeren kan se over sladdingen og låse den (f.eks. i Acrobat Pro).
+ *
+ * Første gang spør den og lagrer som en kopi, så originalen ikke endres. Har
+ * dokumentet forslag til sladding fra før, lagres endringene i forslaget rett i
+ * fila uten flere spørsmål (det samme gjør Ctrl+S).
  */
 export async function markRedactionForReview(areas: RedactArea[]): Promise<boolean> {
   const tab = c.current;
   if (!tab) return false;
+  if (c.redactor.inReview(tab.doc)) {
+    await saveDoc();
+    return true;
+  }
   const n = areas.length;
+  if (!n) return false;
   const ok = await confirmDialog(
-    n
-      ? `Lagre ${n} ${n === 1 ? "område" : "områder"} som forslag til sladding?\n\nInnholdet under blir IKKE fjernet: alle som åpner fila, kan lese det. Send fila bare til dem som skal vurdere sladdingen.\n\nI Acrobat Pro vises områdene med rød ramme. Mottakeren kan endre dem og låse sladdingen med «Bruk» (Apply) i sladdeverktøyet. I ArkiPDF låses den med «Sladd».`
-      : "Fjerne forslagene til sladding fra fila?",
+    `Lagre ${n} ${n === 1 ? "område" : "områder"} som forslag til sladding?\n\nInnholdet under blir IKKE fjernet: alle som åpner fila, kan lese det. Send fila bare til dem som skal vurdere sladdingen.\n\nFila lagres som en kopi. Etterpå lagres nye og endrede områder i kopien med Ctrl+S.\n\nI Acrobat Pro vises områdene med rød ramme. Mottakeren kan endre dem og låse sladdingen med «Bruk» (Apply) i sladdeverktøyet. I ArkiPDF låses den med «Lås sladding».`,
   );
   if (!ok || c.current !== tab) return false;
   const b = busy("Merker for sladding…");
@@ -142,7 +148,6 @@ export async function markRedactionForReview(areas: RedactArea[]): Promise<boole
   } finally {
     b.done();
   }
-  await saveDoc(true, n ? " (sladding til vurdering)" : " (endret)");
+  await saveDoc(true, " (sladding til vurdering)");
   return true;
 }
-

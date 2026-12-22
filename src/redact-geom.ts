@@ -175,3 +175,37 @@ export function cutPolyline(pts: Pt[], quads: Pt[][]): Pt[][] {
   }
   return lines;
 }
+
+type Box = [number, number, number, number];
+
+/**
+ * Legger et nytt område til de som er valgt på siden, uten å stable dem oppå
+ * hverandre: ligger det helt inne i et annet, trengs det ikke, og områder som
+ * ligger helt inne i det nye, går ut.
+ *
+ * For tekst (`text` er retningen på linja) slås det også sammen med områder det
+ * overlapper på samme linje. Linjene over og under holdes utenfor, selv om
+ * kantene overlapper litt. Områder som er dradd fritt, slås ikke sammen, for da
+ * ville noe som ikke er valgt, blitt sladdet.
+ */
+export function joinArea<T extends { rect: Box }>(marks: T[], added: T, text?: "horizontal" | "vertical"): T[] {
+  const inside = (a: Box, b: Box) => a[0] >= b[0] - 0.01 && a[1] >= b[1] - 0.01 && a[2] <= b[2] + 0.01 && a[3] <= b[3] + 0.01;
+  // `u` er langs linja, `v` på tvers.
+  const [u, v] = text === "vertical" ? [1, 0] : [0, 1];
+  const sameLine = (a: Box, b: Box) => {
+    const tol = 0.3 * Math.min(a[v + 2] - a[v], b[v + 2] - b[v]);
+    return Math.abs(a[v] - b[v]) <= tol && Math.abs(a[v + 2] - b[v + 2]) <= tol && a[u] <= b[u + 2] && b[u] <= a[u + 2];
+  };
+  let rest = marks;
+  let area = added;
+  for (;;) {
+    if (rest.some((m) => inside(area.rect, m.rect))) return rest;
+    rest = rest.filter((m) => !inside(m.rect, area.rect));
+    const hit = text && rest.find((m) => sameLine(m.rect, area.rect));
+    if (!hit) return [...rest, area];
+    const [a, b] = [hit.rect, area.rect];
+    // Det større området kan nå et nytt på samme linje, så det sjekkes på nytt.
+    area = { ...hit, rect: [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] };
+    rest = rest.filter((m) => m !== hit);
+  }
+}

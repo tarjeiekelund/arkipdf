@@ -423,6 +423,11 @@ select:focus-visible,
   visibility: hidden;
 }
 
+/* Panelknappen står ytterst til venstre; uten dokument tar den ingen plass. */
+.toolbar.no-doc .tb-sidebar {
+  display: none;
+}
+
 /* Smalt vindu: det minst viktige forsvinner først, verktøyene beholder teksten. */
 @media (max-width: 1360px) {
   .toolbar .tb-label span,
@@ -541,6 +546,24 @@ main {
   display: block;
   max-width: 112px;
   max-height: 160px;
+}
+
+/* Forslag til sladding på miniatyrene (som rammene i dokumentet). */
+.thumb-page {
+  position: relative;
+  display: block;
+}
+
+.thumb-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.thumb-mark {
+  position: absolute;
+  background: rgb(0 0 0 / 0.45);
+  outline: 1px solid #d9291f;
 }
 
 .thumb-item.active .thumb-img {

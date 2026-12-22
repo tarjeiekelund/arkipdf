@@ -38,6 +38,19 @@ const file = join(dir, "test.pdf");
   writeFileSync(file, await doc.save());
 }
 
+// Det samme med et skjemafelt på siden (skjemasider tegnes på en annen måte).
+const formFile = join(dir, "skjema.pdf");
+{
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([595, 842]);
+  ["Beskrivelse av endringer i tegningssettet", "Tilbudssum 1 250 000 kr eks. mva.", "Dør D12 er endret fra 900 til 1000 mm."].forEach((t, i) =>
+    page.drawText(t, { x: 60, y: 760 - i * 24, size: 14, font }),
+  );
+  doc.getForm().createTextField("navn").addToPage(page, { x: 60, y: 600, width: 200, height: 24 });
+  writeFileSync(formFile, await doc.save());
+}
+
 const server = await createServer({ server: { port: 5199, strictPort: false }, logLevel: "error" });
 await server.listen();
 const url = server.resolvedUrls.local[0];
@@ -52,12 +65,12 @@ const check = async (name, fn) => {
   }
 };
 
-async function openApp(width) {
+async function openApp(width, path = file) {
   const page = await browser.newPage({ viewport: { width, height: 820 } });
   page.on("pageerror", (e) => errors.push(`${width}: ${e.message}`));
   await page.goto(url);
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.click('.empty button:has-text("Åpne PDF")')]);
-  await chooser.setFiles(file);
+  await chooser.setFiles(path);
   await page.waitForSelector(".textLayer span");
   await page.waitForTimeout(300);
   return page;
@@ -162,6 +175,126 @@ try {
     assert.ok(text.includes("Tilbudssum"), text);
   });
   await page.close();
+
+  // Sidepanelet vises når appen starter, og knappen ytterst til venstre skjuler og viser det.
+  {
+    const p = await openApp(1366);
+    await check("Sidepanelet vises og kan skjules med knappen", async () => {
+      assert.ok(await p.isVisible(".sidebar .thumb-list"), "panelet vises ved start");
+      await p.click(".toolbar .tb-sidebar.btn");
+      assert.ok(!(await p.isVisible(".sidebar")), "skjult etter klikk");
+      await p.click(".toolbar .tb-sidebar.btn");
+      assert.ok(await p.isVisible(".sidebar .thumb-list"), "vist igjen");
+    });
+    await p.close();
+  }
+
+  // To drag over samme tekst gir ett område, ikke to oppå hverandre.
+  {
+    const p = await openApp(1366);
+    await check("Overlappende sladding på samme linje slås sammen", async () => {
+      await p.click('.tb-modes button:has-text("Sladd")');
+      await p.waitForTimeout(900);
+      const s = (await spans(p)).find((x) => x.t.startsWith("Tilbudssum"));
+      const y = s.top + s.height / 2;
+      const drag = async (from, to) => {
+        await p.mouse.move(s.left + s.width * from, y);
+        await p.mouse.down();
+        await p.mouse.move(s.left + s.width * to, y, { steps: 8 });
+        await p.mouse.up();
+        await p.waitForTimeout(200);
+      };
+      const boxes = () => p.$$eval(".redact-mark", (els) => els.map((e) => e.getBoundingClientRect().width));
+      await drag(0.4, 0.6);
+      const [first] = await boxes();
+      await drag(0.1, 0.8);
+      const after = await boxes();
+      assert.equal(after.length, 1, "ett område");
+      assert.ok(after[0] > first * 2, `området er utvidet (${first} → ${after[0]})`);
+      await drag(0.9, 0.5);
+      const last = await boxes();
+      assert.equal(last.length, 1, "fortsatt ett område");
+      assert.ok(last[0] > after[0], "utvidet mot høyre");
+    });
+    await p.close();
+  }
+
+  // Sladding til vurdering: spør og lagrer som kopi første gang; etterpå lagres
+  // nye områder med Ctrl+S uten spørsmål.
+  for (const [path, kind] of [[file, ""], [formFile, " (skjema)"]]) {
+    const p = await openApp(1366, path);
+    const dialogs = [];
+    p.on("dialog", (d) => (dialogs.push(d.message()), void d.accept()));
+    const downloads = [];
+    p.on("download", (d) => downloads.push(d.suggestedFilename()));
+    const markWord = async (start) => {
+      const s = (await spans(p)).find((x) => x.t.startsWith(start));
+      await p.mouse.move(s.left + 2, s.top + s.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(s.left + s.width * 0.4, s.top + s.height / 2, { steps: 6 });
+      await p.mouse.up();
+      await p.waitForTimeout(200);
+    };
+    await check(`Sladding til vurdering spør bare første gang${kind}`, async () => {
+      await p.click('.tb-modes button:has-text("Sladd")');
+      await p.waitForTimeout(900);
+      await markWord("Tilbudssum");
+      await p.click('.redact-bar button:has-text("Til vurdering")');
+      await p.waitForTimeout(1500);
+      assert.equal(dialogs.length, 1, "spør første gang");
+      assert.equal(downloads.length, 1, "lagret som kopi");
+      assert.ok(downloads[0].includes("sladding til vurdering"), downloads[0]);
+      assert.ok(await p.isVisible('.redact-status:has-text("Forslag fra fila")'));
+      // Et nytt område: ingen spørsmål, bare «Endret» til det lagres.
+      await markWord("Dør");
+      assert.equal(dialogs.length, 1, "ingen nye spørsmål");
+      assert.equal(downloads.length, 1, "ingen ny lagring");
+      assert.ok(await p.isVisible(".unsaved-bar"), "linja «Endret» vises");
+      assert.ok(await p.isVisible('.redact-bar button:has-text("Lagre forslaget"):not([disabled])'));
+      await p.keyboard.press("Control+s");
+      await p.waitForTimeout(1500);
+      assert.equal(dialogs.length, 1, "Ctrl+S spør ikke");
+      assert.equal(downloads.length, 2, "lagret");
+      assert.ok(!(await p.isVisible(".unsaved-bar")), "alt er lagret");
+      assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 2, "begge områdene står i forslaget");
+    });
+    await check(`Fjernet forslag forsvinner med en gang${kind}`, async () => {
+      // Merkene i fila tegnes ikke på siden; det er merkingene i verktøyet som vises.
+      const redPixels = () =>
+        p.$eval(".page canvas", (c) => {
+          const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+          let n = 0;
+          for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 1] < 90 && d[i + 2] < 90) n++;
+          return n;
+        });
+      await p.waitForTimeout(800);
+      assert.equal(await redPixels(), 0, "ingen røde rammer tegnet fra fila");
+      // Miniatyren: tegnet uten merkene fra fila, med merkingene som rammer over.
+      const thumbRed = () =>
+        p.$eval(".thumb-item img", async (img) => {
+          await img.decode().catch(() => {});
+          const c = document.createElement("canvas");
+          c.width = img.naturalWidth;
+          c.height = img.naturalHeight;
+          const ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0);
+          const d = ctx.getImageData(0, 0, c.width, c.height).data;
+          let n = 0;
+          for (let i = 0; i < d.length; i += 4) if (d[i] > 170 && d[i + 1] < 110 && d[i + 2] < 110) n++;
+          return n;
+        });
+      await p.waitForTimeout(800);
+      assert.equal(await thumbRed(), 0, "miniatyren har ingen rammer fra fila");
+      assert.equal(await p.$$eval(".thumb-item .thumb-mark", (e) => e.length), 2, "to rammer på miniatyren");
+      await p.click('.redact-bar button:has-text("Fjern alle")');
+      await p.waitForTimeout(200);
+      assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 0);
+      assert.equal(await redPixels(), 0, "ingen røde rammer igjen");
+      assert.equal(await p.$$eval(".thumb-item .thumb-mark", (e) => e.length), 0, "ingen rammer igjen på miniatyren");
+      assert.ok(await p.isVisible(".unsaved-bar"), "fjerningen må lagres");
+    });
+    await p.close();
+  }
 } finally {
   await browser.close();
   await server.close();
