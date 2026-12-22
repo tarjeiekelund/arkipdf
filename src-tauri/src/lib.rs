@@ -34,16 +34,29 @@ fn write_file(request: Request<'_>) -> Result<(), String> {
         return Err("Forventet rå bytes".into());
     };
 
-    let target = PathBuf::from(&path);
-    let mut tmp = target.clone().into_os_string();
-    tmp.push(".blad-tmp");
-    let tmp = PathBuf::from(tmp);
+    write_safely(Path::new(&path), bytes).map_err(|e| format!("Kunne ikke lagre {path}: {e}"))
+}
 
-    fs::write(&tmp, bytes).map_err(|e| format!("Kunne ikke skrive {path}: {e}"))?;
-    fs::rename(&tmp, &target).map_err(|e| {
+/// Skriver til en midlertidig fil ved siden av og bytter den inn når alt er på
+/// disken, så originalen er hel selv om maskinen stopper eller nettet faller ut.
+fn write_safely(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    // Eget navn per lagring: to som lagrer i samme mappe, skal ikke skrive i hverandres fil.
+    let mut tmp = target.to_path_buf().into_os_string();
+    tmp.push(format!(".{}-{}.arkipdf-tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = PathBuf::from(tmp);
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, target)
+    })();
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        format!("Kunne ikke lagre {path}: {e}")
-    })
+    }
+    result
 }
 
 /// Hvilke av stiene som finnes fra før (for å spørre før filer overskrives).
@@ -223,6 +236,8 @@ mod office {
         .any(|e| lower.ends_with(e))
     }
 
+    // Passordet som sendes med til Word og Excel, brukes ikke av vanlige filer. Uten det
+    // venter Office på svar i et usynlig vindu når fila er passordbeskyttet; nå feiler det med en gang.
     // `AutomationSecurity = 3` slår av makroer. Uten det kjører Office makroene i
     // dokumenter som åpnes av et annet program, uten å spørre.
     #[cfg(windows)]
@@ -233,7 +248,7 @@ try {
   $app.Visible = $false
   $app.DisplayAlerts = 0
   $app.AutomationSecurity = 3
-  $doc = $app.Documents.Open($env:ARKIPDF_IN, $false, $true, $false)
+  $doc = $app.Documents.Open($env:ARKIPDF_IN, $false, $true, $false, 'arkipdf')
   try { $doc.ExportAsFixedFormat($env:ARKIPDF_OUT, 17) } finally { $doc.Close(0) }
 } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
 "#;
@@ -246,7 +261,7 @@ try {
   $app.Visible = $false
   $app.DisplayAlerts = $false
   $app.AutomationSecurity = 3
-  $wb = $app.Workbooks.Open($env:ARKIPDF_IN, 0, $true)
+  $wb = $app.Workbooks.Open($env:ARKIPDF_IN, 0, $true, [Type]::Missing, 'arkipdf')
   try { $wb.ExportAsFixedFormat(0, $env:ARKIPDF_OUT) } finally { $wb.Close($false) }
 } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
 "#;
@@ -277,14 +292,19 @@ try {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        // Leses mens programmet kjører: er røret fullt, blir programmet stående og vente.
+        let stderr = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut buf = Vec::new();
+                let _ = s.read_to_end(&mut buf);
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
         let start = Instant::now();
         loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                let mut err = String::new();
-                if let Some(mut s) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = s.read_to_string(&mut err);
-                }
+                let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
                 return if status.success() { Ok(err) } else { Err(err.trim().to_string()) };
             }
             // Venter programmet på et spørsmål (passord, beskyttet visning), gir vi opp.

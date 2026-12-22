@@ -51,6 +51,10 @@ jobs:
       - name: Selvtest av PDF-redigering
         run: npm test
 
+      - name: Selvtest av grensesnittet
+        shell: bash
+        run: npm install --no-save --no-package-lock playwright@1.63.0 && npx playwright install chromium && npm run test:ui
+
       - name: Selvtest av flytting av innstillinger
         shell: bash
         run: rustc --edition 2021 --test src-tauri/src/migrate.rs -o "$RUNNER_TEMP/migrate-test.exe" && "$RUNNER_TEMP/migrate-test.exe"

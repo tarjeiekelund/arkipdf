@@ -219,9 +219,14 @@ og trykk Delete for å fjerne det), og trykk **Lås sladding**.
   vedlegg, skript og automatiske handlinger, og bokmerker. Dialogen viser hva
   dokumentet faktisk har. Bokmerker er ikke valgt fra start, men fjern dem hvis
   titlene kan avsløre det du sladder. Valgene huskes til neste gang.
-- Skjulte kopier fjernes også: miniatyrbilder av sidene, Illustrator-data og
-  alt i fila som ikke lenger brukes.
+- Skjulte kopier fjernes også: miniatyrbilder av sidene, Illustrator-data,
+  skjemadata i XFA, svar og popup-vinduer til kommentarer som fjernes, tekst for
+  skjermlesere som beskriver det sladdede, og alt i fila som ikke lenger brukes.
+- Bilder i formater ArkiPDF ikke kan lese (f.eks. svart-hvite skanninger med
+  1 bit per piksel), fjernes helt når et område berører dem.
 - Ctrl+Z angrer til du lagrer. Bruk **Lagre som…**, så beholder du originalen.
+- Lagrer du mens områder er valgt, men ikke låst, advarer ArkiPDF: innholdet
+  står da fortsatt i fila.
 - **Sladding i to trinn (til vurdering):** trykk **Til vurdering…** i stedet
   for **Lås sladding**. Merkingene lagres da i en kopi av fila som forslag til
   sladding, uten at noe fjernes, slik «Merk for sladding» i Acrobat. Mottakeren

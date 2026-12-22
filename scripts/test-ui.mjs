@@ -352,6 +352,83 @@ try {
     });
     await p.close();
   }
+  // Sladding som ikke er låst: valgte områder går ikke tapt i det stille, og ingen får
+  // en usladdet fil uten å bli advart.
+  {
+    const p = await openApp(1280);
+    const dialogs = [];
+    let answer = false;
+    p.on("dialog", (d) => {
+      dialogs.push(d.message());
+      void (answer ? d.accept() : d.dismiss());
+    });
+    const downloads = [];
+    p.on("download", (d) => downloads.push(d.suggestedFilename()));
+    const marks = () => p.$$eval(".redact-mark", (e) => e.length);
+    await check("Ulåst sladding: advarer ved lagring og lukking", async () => {
+      await p.click('.tb-modes button:has-text("Sladd")');
+      await p.waitForTimeout(900);
+      await p.fill(".redact-search", "Tilbudssum");
+      await p.press(".redact-search", "Enter");
+      await p.waitForTimeout(400);
+      assert.equal(await marks(), 1);
+      await p.click(".viewer", { position: { x: 5, y: 5 } }).catch(() => {});
+      await p.keyboard.press("Control+Shift+S");
+      await p.waitForTimeout(500);
+      assert.equal(dialogs.length, 1, "«Lagre som» advarer");
+      assert.ok(dialogs[0].includes("ikke låst"), dialogs[0]);
+      assert.equal(downloads.length, 0, "«Nei» lagrer ikke");
+      await p.evaluate(() => document.activeElement?.blur());
+      await p.keyboard.press("Control+w");
+      await p.waitForTimeout(300);
+      assert.equal(dialogs.length, 2, "lukking spør");
+      assert.ok(dialogs[1].includes("valgt for sladding"), dialogs[1]);
+      assert.equal(await marks(), 1, "fanen er fortsatt åpen");
+    });
+    await check("Låst sladding kan angres, og områdene kommer tilbake", async () => {
+      await p.click(".redact-bar .danger");
+      await p.click('.modal footer button:has-text("Lås sladding")');
+      await p.waitForTimeout(1500);
+      assert.equal(await marks(), 0, "områdene er brukt opp");
+      assert.ok(!(await spans(p)).some((x) => x.t.includes("Tilbudssum")), "teksten er borte");
+      await p.keyboard.press("Control+z");
+      await p.waitForTimeout(1500);
+      assert.ok((await spans(p)).some((x) => x.t.includes("Tilbudssum")), "teksten er tilbake");
+      assert.equal(await marks(), 1, "området er tilbake");
+    });
+    await p.close();
+  }
+  // Endret forslag til sladding: lukking spør først.
+  {
+    const p = await openApp(1280);
+    const dialogs = [];
+    let answer = true;
+    p.on("dialog", (d) => {
+      dialogs.push(d.message());
+      void (answer ? d.accept() : d.dismiss());
+    });
+    await check("Endret forslag: spør før fanen lukkes", async () => {
+      await p.click('.tb-modes button:has-text("Sladd")');
+      await p.waitForTimeout(900);
+      for (const word of ["Tilbudssum", "Beskrivelse"]) {
+        await p.fill(".redact-search", word);
+        await p.press(".redact-search", "Enter");
+        await p.waitForTimeout(400);
+        if (word === "Tilbudssum") {
+          await p.click('.redact-bar button:has-text("Til vurdering")');
+          await p.waitForTimeout(1500);
+        }
+      }
+      assert.equal(dialogs.length, 1);
+      answer = false;
+      await p.evaluate(() => document.activeElement?.blur());
+      await p.keyboard.press("Control+w");
+      await p.waitForTimeout(300);
+      assert.equal(dialogs.length, 2, "lukking spør");
+      assert.ok(dialogs[1].includes("forslaget til sladding"), dialogs[1]);
+    });
+    await p.close();
+  }
 } finally {
   await browser.close();
   await server.close();

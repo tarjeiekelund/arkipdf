@@ -30,6 +30,7 @@ export async function applyRedaction(areas: RedactArea[]): Promise<boolean> {
     const { bytes, stats, hidden: removed } = await redactPdf(tab.bytes, areas, browserCodec, hidden);
     if (c.current !== tab) return false;
     await c.replaceContent(tab, bytes, Array.from({ length: tab.doc.numPages }, (_, i) => i), c.viewer.current);
+    c.redactor.forget(tab.doc);
     const own = c.measure.removeInAreas(areas) + c.markup.removeInAreas(areas);
     c.showCurrent();
     const parts: string[] = [];

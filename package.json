@@ -1,5 +1,5 @@
 {
-  "name": "blad",
+  "name": "arkipdf",
   "private": true,
   "version": "0.9.0",
   "type": "module",
@@ -11,7 +11,7 @@
     "tauri": "tauri",
     "icons": "node scripts/make-icons.mjs",
     "test:ui": "node scripts/copy-pdfjs-assets.mjs && node scripts/test-ui.mjs",
-    "test": "node --experimental-strip-types scripts/test-edit.mjs && node --experimental-strip-types scripts/test-measure.mjs && node --experimental-strip-types scripts/test-snap.mjs && node --experimental-strip-types scripts/test-measure-pdf.mjs && node --experimental-strip-types scripts/test-compress.mjs && node --experimental-strip-types scripts/test-version.mjs && node --experimental-strip-types scripts/test-markup.mjs && node --experimental-strip-types scripts/test-textedit.mjs && node --experimental-strip-types scripts/test-redact.mjs"
+    "test": "node --experimental-strip-types scripts/test-edit.mjs && node --experimental-strip-types scripts/test-measure.mjs && node --experimental-strip-types scripts/test-snap.mjs && node --experimental-strip-types scripts/test-measure-pdf.mjs && node --experimental-strip-types scripts/test-compress.mjs && node --experimental-strip-types scripts/test-version.mjs && node --experimental-strip-types scripts/test-markup.mjs && node --experimental-strip-types scripts/test-textedit.mjs && node --experimental-strip-types scripts/test-redact.mjs && node --experimental-strip-types scripts/test-redact-leaks.mjs"
   },
   "dependencies": {
     "@fontsource-variable/hanken-grotesk": "^5.3.0",

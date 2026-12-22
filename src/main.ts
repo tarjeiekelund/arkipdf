@@ -41,7 +41,7 @@ import { store } from "./store";
 import { Sidebar } from "./sidebar";
 import { TabBar } from "./tabs";
 import { installKeyboard } from "./keyboard";
-import { hasUnsaved, setReviewPending, unsavedReasons, type App, type Mode, type OpenDoc, type OpenOptions } from "./app";
+import { closeReasons, hasUnsaved, setReviewPending, setUnlockedAreas, type App, type Mode, type OpenDoc, type OpenOptions } from "./app";
 import { applyRedaction, initRedactionFlow, markRedactionForReview } from "./redaction-flow";
 import { bakeForms, initSaving, saveAnnotations, saveDoc, saveFlattened, unsavedBar, updateDocBar, withPending } from "./saving";
 import { forgetFile, recentFiles, rememberFile, rememberPage, rememberThumb, startPage } from "./recent";
@@ -95,6 +95,7 @@ redactor.onChange = () => refresh();
 redactor.onApply = (areas) => applyRedaction(areas);
 redactor.onMarkForReview = (areas) => markRedactionForReview(areas);
 setReviewPending((t) => !!redactor.reviewChanges(t.doc));
+setUnlockedAreas((t) => redactor.unlockedFor(t.doc));
 redactor.onMarks = (doc, areas) => {
   if (current?.doc === doc) sidebar.showMarks(areas);
 };
@@ -313,7 +314,7 @@ async function loadWithPassword(bytes: Uint8Array, name: string): Promise<PDFDoc
 
 /** Før vinduet lukkes: spør hvis noen faner har noe som ikke er lagret. */
 async function confirmQuit(): Promise<boolean> {
-  const names = tabs.filter(hasUnsaved).map((t) => `• ${t.name}: ${unsavedReasons(t).join(" og ")}`);
+  const names = tabs.filter((t) => closeReasons(t).length).map((t) => `• ${t.name}: ${closeReasons(t).join(" og ")}`);
   if (organizer?.dirty && current && !hasUnsaved(current)) names.push(`• ${current.name} (siderekkefølge)`);
   if (!names.length) return true;
   return confirmDialog(`Dette er ikke lagret:\n\n${names.join("\n")}\n\nLukke ArkiPDF likevel?`);
@@ -447,9 +448,8 @@ function activate(tab: OpenDoc): void {
 /** Lukker en fane (spør først hvis noe ikke er lagret). */
 async function closeTab(tab: OpenDoc): Promise<void> {
   if (organizer) return;
-  if ((tab.unsaved || tab.modified) && !(await confirmDialog(`«${tab.name}» ${tab.unsaved ? "er ikke lagret" : "har endringer som ikke er lagret"}. Lukke uten å lagre?\n\n(Velg «Nei» og trykk Ctrl+S for å lagre.)`))) return;
-  const pending = [tab.measure?.dirty && "mål", tab.markup?.dirty && "markeringer", tab.formsDirty && "utfylte skjemafelt"].filter(Boolean).join(" og ");
-  if (!tab.unsaved && !tab.modified && pending && !(await confirmDialog(`«${tab.name}» har ${pending} som ikke er lagret i fila. Lukke likevel?\n\n(Velg «Nei» og trykk Ctrl+S for å lagre.)`))) return;
+  const lost = closeReasons(tab);
+  if (lost.length && !(await confirmDialog(`Dette er ikke lagret i «${tab.name}»:\n\n${lost.map((r) => `• ${r}`).join("\n")}\n\nLukke uten å lagre?\n\n(Velg «Nei» og trykk Ctrl+S for å lagre.)`))) return;
   const i = tabs.indexOf(tab);
   if (i < 0) return;
   tabs.splice(i, 1);
@@ -629,10 +629,11 @@ async function changePages(items: PageItem[], focus: number, select: number[] = 
  */
 async function replaceContent(tab: OpenDoc, bytes: Uint8Array, order: number[], focus: number): Promise<void> {
   const doc = await loadPdf(bytes);
-  tab.pageHistory.push({ bytes: tab.bytes, measure: tab.measure ? copyMeasureDoc(tab.measure) : null, markup: tab.markup ? copyMarkupDoc(tab.markup) : null, modified: tab.modified });
+  tab.pageHistory.push({ bytes: tab.bytes, measure: tab.measure ? copyMeasureDoc(tab.measure) : null, markup: tab.markup ? copyMarkupDoc(tab.markup) : null, redact: redactor.snapshot(tab.doc), modified: tab.modified });
   if (tab.pageHistory.length > 30) tab.pageHistory.shift();
   if (tab.measure) reorderMeasureDoc(tab.measure, order, doc);
   if (tab.markup) reorderMarkupDoc(tab.markup, order);
+  redactor.restore(doc, redactor.snapshot(tab.doc), order);
   const old = swapDoc(tab, bytes, doc, focus);
   tab.modified = !tab.unsaved;
   void updateTitle();
@@ -663,6 +664,7 @@ async function undoPages(): Promise<void> {
     if (prev.measure) prev.measure.doc = doc;
     tab.measure = prev.measure;
     tab.markup = prev.markup;
+    redactor.restore(doc, prev.redact);
     const old = swapDoc(tab, prev.bytes, doc, viewer.current);
     tab.modified = prev.modified;
     sidebar.clearSelection();

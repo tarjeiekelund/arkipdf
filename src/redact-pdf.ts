@@ -9,8 +9,11 @@
 // - Figurer (streker og flater) som ligger helt inne i et område, fjernes. Ligger
 //   de delvis i området, skjæres delen inne i området bort (se redact-geom.ts).
 // - Kommentarer og skjemafelt som berører et område, fjernes.
-// - Skjulte kopier av innholdet fjernes: miniatyrbilder av sidene og
-//   Illustrator-data (PieceInfo), og alt som ikke lenger brukes.
+//   Svar og popup-vinduer til dem følger med.
+// - Skjulte kopier av innholdet fjernes: miniatyrbilder av sidene,
+//   Illustrator-data (PieceInfo), skjemadata i XFA, tekst for skjermlesere og
+//   kopiering (ActualText, Alt) som hører til det som er fjernet, og alt som ikke
+//   lenger brukes.
 //
 // Sladding i to trinn: merkingene kan også lagres som sladdemerker (Redact-
 // kommentarer, PDF 1.7 12.5.6.23) uten at noe fjernes. Mottakeren ser da hva som
@@ -23,6 +26,7 @@ import {
   PDFHexString,
   PDFName,
   PDFNumber,
+  PDFObject,
   PDFRawStream,
   PDFRef,
   PDFString,
@@ -79,7 +83,26 @@ interface Ctx {
   rects: Rect[];
   stats: RedactStats;
   codec: ImageCodec;
+  /** Merket innhold (MCID) på siden der noe er fjernet, for å finne beskrivelsene i strukturtreet. */
+  mcids: Set<number>;
 }
+
+/** Teksttilstand og mønster som gjelder; q lagrer dem og Q henter dem tilbake. */
+interface GState {
+  font: FontInfo | null;
+  fs: number;
+  tc: number;
+  tw: number;
+  th: number;
+  tl: number;
+  rise: number;
+  fill: string | null;
+  stroke: string | null;
+}
+const START: GState = { font: null, fs: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, fill: null, stroke: null };
+
+/** Så dypt kan skjemaer ligge i hverandre. Dypere (eller i ring) fjernes det i stedet. */
+const MAX_DEPTH = 32;
 
 interface Result {
   edits: Edit[];
@@ -147,7 +170,44 @@ function cutPath(subpaths: Subpath[], paint: string, ctm: Matrix, rects: Rect[])
   return out.join("\n");
 }
 
-async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | undefined, start: Matrix, depth: number): Promise<Result> {
+/** Tekst som gjengir innholdet for skjermlesere og kopiering. */
+const TEXT_KEYS = ["ActualText", "Alt", "E"];
+
+const streamData = (s: PDFRawStream) => (s.dict.has(N("Filter")) ? decodePDFRawStream(s).decode() : s.contents);
+const numbers = (a: PDFArray | undefined): number[] => a?.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : 0)) ?? [];
+
+/** Kopi av et skjema eller mønster med nytt innhold. */
+function copyStream(ctx: PDFDocument["context"], from: PDFRawStream, content: Uint8Array, resources: PDFDict | null): PDFRef {
+  const copy = ctx.flateStream(content);
+  for (const [k, v] of from.dict.entries()) if (!["/Filter", "/DecodeParms", "/Length", "/PieceInfo", "/Metadata"].includes(k.toString())) copy.dict.set(k, v);
+  if (resources) copy.dict.set(N("Resources"), resources);
+  return ctx.register(copy);
+}
+
+/** Skjemaet uten innholdet i områdene: "keep" (urørt), "gone" (alt er fjernet) eller en ny kopi. */
+async function cutForm(c: Ctx, xo: PDFRawStream, res: PDFDict | undefined, ctm: Matrix, depth: number, g: GState): Promise<"keep" | "gone" | PDFRef> {
+  const m = numbers(xo.dict.lookupMaybe(N("Matrix"), PDFArray));
+  const formCtm = mul((m.length === 6 ? m : IDENTITY) as Matrix, ctm);
+  const b = numbers(xo.dict.lookupMaybe(N("BBox"), PDFArray));
+  if (b.length === 4) {
+    const box = bbox([apply(formCtm, b[0], b[1]), apply(formCtm, b[2], b[1]), apply(formCtm, b[2], b[3]), apply(formCtm, b[0], b[3])]);
+    if (!c.rects.some((r) => overlaps(box, r))) return "keep";
+    if (c.rects.some((r) => inside([box[0], box[1]], r) && inside([box[2], box[3]], r))) return "gone";
+  }
+  if (depth >= MAX_DEPTH) return "gone";
+  let content: Uint8Array;
+  try {
+    content = streamData(xo);
+  } catch {
+    // Uleselig skjema i området: fjern det heller enn å la innholdet stå.
+    return "gone";
+  }
+  const inner = await processStream(c, content, xo.dict.lookupMaybe(N("Resources"), PDFDict) ?? res, formCtm, depth + 1, g);
+  if (!inner.edits.length && !inner.resources) return "keep";
+  return copyStream(c.doc.context, xo, applyEdits(content, inner.edits), inner.resources);
+}
+
+async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | undefined, start: Matrix, depth: number, g0: GState = START): Promise<Result> {
   const ctx = c.doc.context;
   const ops = parseContent(data);
   const edits: Edit[] = [];
@@ -162,34 +222,70 @@ async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | unde
     }
     return fontCache.get(name) ?? null;
   };
-  /** Legger et nytt XObject (kopi av skjema/bilde) i ressursene og gir navnet. */
-  const addXObject = (base: string, ref: PDFRef): string => {
+  /** Egen kopi av en ressursordbok (XObject, Pattern …), så bare dette innholdet endres. */
+  const copiedKinds = new Set<string>();
+  const ownResources = (kind: string): PDFDict => {
     if (!resCopied || !res) {
-      const copied: PDFDict = res ? res.clone(ctx) : ctx.obj({});
-      copied.set(N("XObject"), (copied.lookupMaybe(N("XObject"), PDFDict) ?? ctx.obj({})).clone(ctx));
-      res = copied;
+      res = res ? res.clone(ctx) : ctx.obj({});
       resCopied = true;
     }
-    const xs = res.lookupMaybe(N("XObject"), PDFDict)!;
+    if (!copiedKinds.has(kind)) {
+      res.set(N(kind), (res.lookupMaybe(N(kind), PDFDict) ?? ctx.obj({})).clone(ctx));
+      copiedKinds.add(kind);
+    }
+    return res.lookupMaybe(N(kind), PDFDict)!;
+  };
+  /** Legger en endret kopi i ressursene og gir navnet. */
+  const addResource = (kind: string, base: string, obj: PDFRef): string => {
+    const own = ownResources(kind);
     let k = 1;
-    while (xs.has(N(`${base}_s${k}`))) k++;
-    xs.set(N(`${base}_s${k}`), ref);
+    while (own.has(N(`${base}_s${k}`))) k++;
+    own.set(N(`${base}_s${k}`), obj);
     return `${base}_s${k}`;
+  };
+
+  /** Merket innhold (BDC … EMC) vi er inne i, og om noe i det er fjernet. */
+  const marked: Array<{ op: Op; hit: boolean }> = [];
+  const edit = (e: Edit) => {
+    edits.push(e);
+    for (const m of marked) m.hit = true;
+  };
+  /** Er noe fjernet i merket innhold, fjernes også teksten som gjengir det. */
+  const endMarked = (m: { op: Op; hit: boolean } | undefined) => {
+    const props = m?.hit && m.op.op === "BDC" ? m.op.args[1] : undefined;
+    if (props?.t === "other") {
+      const id = /\/MCID\s+(\d+)/.exec(latin1.decode(data.subarray(props.s, props.e)))?.[1];
+      if (id) c.mcids.add(Number(id));
+      edits.push({ start: props.s, end: props.e, text: id ? `<</MCID ${id}>>` : "<<>>" });
+    } else if (props?.t === "name") {
+      const d = res?.lookupMaybe(N("Properties"), PDFDict)?.lookupMaybe(N(props.v), PDFDict);
+      const id = d?.lookup(N("MCID"));
+      if (id instanceof PDFNumber) c.mcids.add(id.asNumber());
+      if (d && TEXT_KEYS.some((k) => d.has(N(k)))) {
+        const clean = d.clone(ctx);
+        for (const k of TEXT_KEYS) clean.delete(N(k));
+        ownResources("Properties").set(N(props.v), clean);
+      }
+    }
   };
 
   /** XObject-navnene innholdet fortsatt bruker (resten fjernes fra ressursene). */
   const usedX = new Set<string>();
   let ctm = start;
-  const stack: Matrix[] = [];
+  const stack: Array<{ ctm: Matrix; g: GState }> = [];
   let tm: Matrix = IDENTITY;
   let tlm: Matrix = IDENTITY;
-  let font: FontInfo | null = null;
-  let fs = 0;
-  let tc = 0;
-  let tw = 0;
-  let th = 1;
-  let tl = 0;
-  let rise = 0;
+  let { font, fs, tc, tw, th, tl, rise, fill, stroke: line } = g0;
+  const gstate = (): GState => ({ font, fs, tc, tw, th, tl, rise, fill, stroke: line });
+  /** Mønstrene i figurer som er fjernet eller skåret til, med utstrekningen av figurene. */
+  const patterns = new Map<string, Rect[]>();
+  const pathCut = (paint: string) => {
+    const names = [/[fFbB]/.test(paint) && fill, /[sSbB]/.test(paint) && line];
+    for (const name of names) if (name) patterns.set(name, [...(patterns.get(name) ?? []), bbox(pathPts)]);
+  };
+  /** Grafikktilstander (gs) som er byttet ut, og de som fortsatt brukes. */
+  const replacedGs = new Set<string>();
+  const usedGs = new Set<string>();
   // Figuren som bygges: byte-posisjon der den starter, punktene, og om den er en klippebane.
   let pathStart: number | null = null;
   let pathPts: Pt[] = [];
@@ -220,7 +316,10 @@ async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | unde
     const trm = mul(tm, ctm);
     const out: Array<number[] | number> = [];
     let changed = false;
+    // Avstanden langs teksten: bortover, eller nedover i loddrett skrift.
     let x = 0;
+    const vertical = !!font?.vertical;
+    const along = vertical ? 1 : th;
     const pushNum = (n: number) => {
       const last = out[out.length - 1];
       if (typeof last === "number") out[out.length - 1] = last + n;
@@ -234,29 +333,29 @@ async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | unde
     for (const p of parts) {
       if (typeof p === "number") {
         pushNum(p);
-        x += (-p / 1000) * fs * th;
+        x += (-p / 1000) * fs * along;
         continue;
       }
       const step = font?.twoByte ? 2 : 1;
       for (let k = 0; k + step - 1 < p.length; k += step) {
         const code = step === 2 ? (p[k] << 8) | p[k + 1] : p[k];
         const w = font ? font.width(code) : 0.5;
-        const adv = (w * fs + tc + (step === 1 && code === 32 ? tw : 0)) * th;
+        const adv = ((vertical ? -1 : w) * fs + tc + (step === 1 && code === 32 ? tw : 0)) * along;
         // Midt i tegnet, litt over grunnlinjen.
-        const center = apply(trm, x + (w * fs * th) / 2, rise + fs * 0.35);
+        const center = vertical ? apply(trm, 0, rise + x - fs * 0.53) : apply(trm, x + (w * fs * th) / 2, rise + fs * 0.35);
         if (c.rects.some((r) => inside(center, r))) {
           changed = true;
           c.stats.glyphs++;
-          if (fs * th) pushNum((-adv * 1000) / (fs * th));
+          if (fs * along) pushNum((-adv * 1000) / (fs * along));
         } else pushGlyph(Array.from(p.subarray(k, k + step)));
         x += adv;
       }
     }
     if (changed) {
       const arr = out.map((o) => (typeof o === "number" ? fmt(o) : hex(o))).join(" ");
-      edits.push({ start: op.start, end: op.end, text: `${prefix}[${arr}] TJ` });
+      edit({ start: op.start, end: op.end, text: `${prefix}[${arr}] TJ` });
     }
-    tm = mul([1, 0, 0, 1, x, 0], tm);
+    tm = mul(vertical ? [1, 0, 0, 1, 0, x] : [1, 0, 0, 1, x, 0], tm);
   };
 
   for (const op of ops) {
@@ -266,11 +365,81 @@ async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | unde
     const pt = (i: number): Pt => apply(ctm, nums[i], nums[i + 1]);
     switch (op.op) {
       case "q":
-        stack.push(ctm);
+        stack.push({ ctm, g: gstate() });
         break;
-      case "Q":
-        ctm = stack.pop() ?? ctm;
+      case "Q": {
+        const s = stack.pop();
+        if (s) {
+          ctm = s.ctm;
+          ({ font, fs, tc, tw, th, tl, rise, fill, stroke: line } = s.g);
+        }
         break;
+      }
+      // Farge eller mønster
+      case "scn":
+      case "sc":
+      case "cs":
+      case "g":
+      case "rg":
+      case "k": {
+        const last = a[a.length - 1];
+        fill = op.op === "scn" && last?.t === "name" ? last.v : null;
+        break;
+      }
+      case "SCN":
+      case "SC":
+      case "CS":
+      case "G":
+      case "RG":
+      case "K": {
+        const last = a[a.length - 1];
+        line = op.op === "SCN" && last?.t === "name" ? last.v : null;
+        break;
+      }
+      // Merket innhold
+      case "BMC":
+      case "BDC":
+        marked.push({ op, hit: false });
+        break;
+      case "EMC":
+        endMarked(marked.pop());
+        break;
+      // Grafikktilstand: kan sette skriften, og en myk maske tegnet av et skjema.
+      case "gs": {
+        if (a[0]?.t !== "name") break;
+        const name = a[0].v;
+        const gs = res?.lookupMaybe(N("ExtGState"), PDFDict)?.lookupMaybe(N(name), PDFDict);
+        const f = gs?.lookupMaybe(N("Font"), PDFArray);
+        const fd = f?.lookupMaybe(0, PDFDict);
+        if (f && fd) {
+          font = fontInfo(fd);
+          fs = numbers(f)[1] ?? fs;
+        }
+        const mask = gs?.lookup(N("SMask"));
+        const group = mask instanceof PDFDict ? mask.lookup(N("G")) : undefined;
+        const cut = group instanceof PDFRawStream ? await cutForm(c, group, res, ctm, depth, START) : "keep";
+        if (cut === "keep") {
+          usedGs.add(name);
+          break;
+        }
+        const newMask = (mask as PDFDict).clone(ctx);
+        newMask.set(N("G"), cut === "gone" ? copyStream(ctx, group as PDFRawStream, new Uint8Array(), ctx.obj({})) : cut);
+        const newGs = gs!.clone(ctx);
+        newGs.set(N("SMask"), newMask);
+        const newName = addResource("ExtGState", name, ctx.register(newGs));
+        edits.push({ start: op.start, end: op.end, text: `/${newName} gs` });
+        replacedGs.add(name);
+        usedGs.add(newName);
+        break;
+      }
+      // Innebygd bilde: dekker enhetskvadratet, som andre bilder. Berører det et område, fjernes hele.
+      case "BI": {
+        const box = bbox([apply(ctm, 0, 0), apply(ctm, 1, 0), apply(ctm, 1, 1), apply(ctm, 0, 1)]);
+        if (!c.rects.some((r) => overlaps(box, r))) break;
+        edit({ start: op.start, end: op.end, text: "" });
+        c.stats.images++;
+        break;
+      }
       case "cm":
         if (nums.length >= 6 && nums.slice(-6).every(Number.isFinite)) ctm = mul(nums.slice(-6) as Matrix, ctm);
         break;
@@ -328,13 +497,15 @@ async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | unde
         if (pathStart !== null && op.op !== "n" && !pathClip && pathPts.length) {
           const keep = between.length ? `${between.join("\n")}\n` : "";
           if (c.rects.some((r) => pathPts.every((p) => inside(p, r)))) {
-            edits.push({ start: pathStart, end: op.end, text: keep });
+            edit({ start: pathStart, end: op.end, text: keep });
+            pathCut(op.op);
             c.stats.paths++;
           } else if (c.rects.some((r) => overlaps(bbox(pathPts), r))) {
             // Delvis i et område: skjær bort delen inne i området.
             const text = cutPath(subpaths, op.op, ctm, c.rects);
             if (text !== null) {
-              edits.push({ start: pathStart, end: op.end, text: keep + text });
+              edit({ start: pathStart, end: op.end, text: keep + text });
+              pathCut(op.op);
               c.stats.paths++;
             }
           }
@@ -410,38 +581,16 @@ async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | unde
         if (!(xo instanceof PDFRawStream) || !(ref instanceof PDFRef)) break;
         const sub = xo.dict.get(N("Subtype"));
         if (sub === N("Form")) {
-          const m = xo.dict.lookupMaybe(N("Matrix"), PDFArray);
-          const fm = (m && m.size() === 6 ? m.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : 0)) : IDENTITY) as Matrix;
-          const formCtm = mul(fm, ctm);
-          const b = xo.dict.lookupMaybe(N("BBox"), PDFArray)?.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : 0));
-          const box = b && b.length === 4 ? bbox([apply(formCtm, b[0], b[1]), apply(formCtm, b[2], b[1]), apply(formCtm, b[2], b[3]), apply(formCtm, b[0], b[3])]) : null;
-          if (box && !c.rects.some((r) => overlaps(box, r))) break;
-          if (box && c.rects.some((r) => inside([box[0], box[1]], r) && inside([box[2], box[3]], r))) {
-            edits.push({ start: op.start, end: op.end, text: "" });
-            usedX.delete(name);
+          const cut = await cutForm(c, xo, res, ctm, depth, gstate());
+          if (cut === "keep") break;
+          usedX.delete(name);
+          if (cut === "gone") {
+            edit({ start: op.start, end: op.end, text: "" });
             c.stats.paths++;
             break;
           }
-          if (depth > 8) break;
-          let content: Uint8Array;
-          try {
-            content = xo.dict.has(N("Filter")) ? decodePDFRawStream(xo).decode() : xo.contents;
-          } catch {
-            // Uleselig skjema i området: fjern det heller enn å la innholdet stå.
-            edits.push({ start: op.start, end: op.end, text: "" });
-            usedX.delete(name);
-            break;
-          }
-          const inner = await processStream(c, content, xo.dict.lookupMaybe(N("Resources"), PDFDict) ?? res, formCtm, depth + 1);
-          if (!inner.edits.length && !inner.resources) break;
-          const dict = xo.dict.clone(ctx);
-          for (const k of ["Filter", "DecodeParms", "Length"]) dict.delete(N(k));
-          if (inner.resources) dict.set(N("Resources"), inner.resources);
-          const copy = ctx.flateStream(applyEdits(content, inner.edits));
-          for (const [k, v] of dict.entries()) copy.dict.set(k, v);
-          const copyName = addXObject(name, ctx.register(copy));
-          edits.push({ start: op.start, end: op.end, text: `/${copyName} Do` });
-          usedX.delete(name);
+          const copyName = addResource("XObject", name, cut);
+          edit({ start: op.start, end: op.end, text: `/${copyName} Do` });
           usedX.add(copyName);
         } else if (sub === N("Image")) {
           const quad = [apply(ctm, 0, 0), apply(ctm, 1, 0), apply(ctm, 1, 1), apply(ctm, 0, 1)];
@@ -451,32 +600,81 @@ async function processStream(c: Ctx, data: Uint8Array, resources: PDFDict | unde
           c.stats.images++;
           usedX.delete(name);
           if (hit.some((r) => quad.every((p) => inside(p, r)))) {
-            edits.push({ start: op.start, end: op.end, text: "" });
+            edit({ start: op.start, end: op.end, text: "" });
             break;
           }
           const copy = await blackenImage(c, xo, ctm, hit);
-          const copyName = copy ? addXObject(name, copy) : null;
+          const copyName = copy ? addResource("XObject", name, copy) : null;
           if (copyName) usedX.add(copyName);
-          edits.push({ start: op.start, end: op.end, text: copyName ? `/${copyName} Do` : "" });
+          edit({ start: op.start, end: op.end, text: copyName ? `/${copyName} Do` : "" });
         }
         break;
       }
     }
   }
+  while (marked.length) endMarked(marked.pop());
+  for (const [name, boxes] of patterns) {
+    const copy = await cutPattern(c, res, name, start, boxes, depth);
+    if (copy) ownResources("Pattern").set(N(name), copy);
+  }
+  if ([...replacedGs].some((k) => !usedGs.has(k))) {
+    const own = ownResources("ExtGState");
+    for (const k of replacedGs) if (!usedGs.has(k)) own.delete(N(k));
+  }
   // Bilder og skjemaer som ikke lenger tegnes her, skal ikke henge igjen i
   // ressursene (da ville de fortsatt ligget i fila).
   const xs = res?.lookupMaybe(N("XObject"), PDFDict);
   if (edits.length && xs && xs.keys().some((k) => !usedX.has(k.decodeText()))) {
-    if (!resCopied) {
-      const copied = res!.clone(ctx);
-      copied.set(N("XObject"), xs.clone(ctx));
-      res = copied;
-      resCopied = true;
-    }
-    const own = res!.lookupMaybe(N("XObject"), PDFDict)!;
+    const own = ownResources("XObject");
     for (const k of own.keys()) if (!usedX.has(k.decodeText())) own.delete(k);
   }
   return { edits, resources: resCopied ? res! : null };
+}
+
+/**
+ * Mønsteret i en figur som berører et område, uten innholdet i områdene. Noen
+ * programmer legger bilder og tekst i et mønster som dekker hele figuren. Null når
+ * mønsteret kan stå: skravur (bare streker), eller en liten rute som gjentas
+ * (det samme innholdet står da også utenfor området).
+ */
+async function cutPattern(c: Ctx, res: PDFDict | undefined, name: string, start: Matrix, boxes: Rect[], depth: number): Promise<PDFRef | null> {
+  const p = res?.lookupMaybe(N("Pattern"), PDFDict)?.lookup(N(name));
+  if (!(p instanceof PDFRawStream)) return null;
+  const num = (k: string) => numbers(c.doc.context.obj([p.dict.lookup(N(k)) ?? 0]) as PDFArray)[0];
+  const m = numbers(p.dict.lookupMaybe(N("Matrix"), PDFArray));
+  const matrix = mul((m.length === 6 ? m : IDENTITY) as Matrix, start);
+  const inv = invert(matrix);
+  const b = numbers(p.dict.lookupMaybe(N("BBox"), PDFArray));
+  const xs = Math.abs(num("XStep"));
+  const ys = Math.abs(num("YStep"));
+  if (!inv || b.length !== 4 || !xs || !ys) return null;
+  let content: Uint8Array;
+  try {
+    content = streamData(p);
+  } catch {
+    return copyStream(c.doc.context, p, new Uint8Array(), null);
+  }
+  if (!parseContent(content).some((o) => ["Do", "BI", "Tj", "TJ", "'", '"'].includes(o.op))) return null;
+  // Rutene som synes i figurene.
+  const tiles = new Map<string, Matrix>();
+  const range = (lo: number, hi: number, b0: number, b1: number, step: number) => [Math.ceil((lo - b1) / step + 0.01), Math.floor((hi - b0) / step - 0.01)];
+  for (const r of boxes) {
+    const [x0, y0, x1, y1] = bbox([apply(inv, r[0], r[1]), apply(inv, r[2], r[1]), apply(inv, r[2], r[3]), apply(inv, r[0], r[3])]);
+    const [i0, i1] = range(x0, x1, Math.min(b[0], b[2]), Math.max(b[0], b[2]), xs);
+    const [j0, j1] = range(y0, y1, Math.min(b[1], b[3]), Math.max(b[1], b[3]), ys);
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) > 4) return null;
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) tiles.set(`${i},${j}`, mul([1, 0, 0, 1, i * xs, j * ys], matrix));
+  }
+  if (tiles.size > 4) return null;
+  let own = p.dict.lookupMaybe(N("Resources"), PDFDict);
+  let changed = false;
+  for (const tile of tiles.values()) {
+    const r = depth >= MAX_DEPTH ? null : await processStream(c, content, own, tile, depth + 1);
+    content = r ? applyEdits(content, r.edits) : new Uint8Array();
+    if (r?.resources) own = r.resources;
+    changed ||= !r || r.edits.length > 0;
+  }
+  return changed ? copyStream(c.doc.context, p, content, own ?? null) : null;
 }
 
 /**
@@ -497,21 +695,57 @@ async function blackenImage(c: Ctx, img: PDFRawStream, ctm: Matrix, rects: Rect[
   const cs = colorSpace(ctx, d.lookup(N("ColorSpace")));
   if (!cs || !defaultDecode(d, cs)) return null;
   // Områdene i bildets piksler (bildet dekker enhetskvadratet, med y oppover).
-  const regions = rects.map((r) => {
-    const uv = [apply(inv, r[0], r[1]), apply(inv, r[2], r[1]), apply(inv, r[2], r[3]), apply(inv, r[0], r[3])];
-    const [u0, v0, u1, v1] = bbox(uv);
-    return [Math.max(0, Math.floor(u0 * w)), Math.max(0, Math.floor((1 - v1) * h)), Math.min(w, Math.ceil(u1 * w)), Math.min(h, Math.ceil((1 - v0) * h))];
-  });
+  const regions = (w: number, h: number) =>
+    rects.map((r) => {
+      const uv = [apply(inv, r[0], r[1]), apply(inv, r[2], r[1]), apply(inv, r[2], r[3]), apply(inv, r[0], r[3])];
+      const [u0, v0, u1, v1] = bbox(uv);
+      return [Math.max(0, Math.floor(u0 * w)), Math.max(0, Math.floor((1 - v1) * h)), Math.min(w, Math.ceil(u1 * w)), Math.min(h, Math.ceil((1 - v0) * h))];
+    });
   const paint = (px: Uint8Array | Uint8ClampedArray, ch: number, value: number) => {
-    for (const [x0, y0, x1, y1] of regions)
+    for (const [x0, y0, x1, y1] of regions(w, h))
       for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) for (let k = 0; k < ch; k++) px[(y * w + x) * ch + k] = k === 3 ? 255 : value;
+  };
+  // Gjennomsiktigheten er et eget bilde, som kan vise det samme (f.eks. tekst uten bakgrunn).
+  const cutMask = async (mask: PDFRawStream): Promise<PDFRawStream | null> => {
+    const md = mask.dict;
+    const size = (k: string) => {
+      const v = md.lookup(N(k));
+      return v instanceof PDFNumber ? v.asNumber() : 0;
+    };
+    const mw = size("Width");
+    const mh = size("Height");
+    if (!mw || !mh || size("BitsPerComponent") !== 8 || !defaultDecode(md, { kind: "gray", channels: 1 })) return null;
+    const f = filterNames(md);
+    let gray: Uint8Array;
+    if (f.length === 1 && f[0] === "DCTDecode") {
+      const rgba = await c.codec.resize({ jpeg: mask.contents, width: mw, height: mh }, mw, mh);
+      gray = Uint8Array.from({ length: mw * mh }, (_, i) => rgba[i * 4]);
+    } else if (f.every((x) => x === "FlateDecode" || x === "LZWDecode")) {
+      const raw = pixels(mask, mw, mh, 1);
+      if (!raw) return null;
+      gray = new Uint8Array(raw);
+    } else return null;
+    for (const [x0, y0, x1, y1] of regions(mw, mh)) for (let y = y0; y < y1; y++) if (x1 > x0) gray.fill(255, y * mw + x0, y * mw + x1);
+    const out = flateImage(ctx, md, gray, mw, mh);
+    const matte = md.get(N("Matte"));
+    if (matte) out.dict.set(N("Matte"), matte);
+    return out;
+  };
+  /** Ferdig bilde, uten andre utgaver av det og uten metadata. */
+  const finish = (out: PDFRawStream, mask: PDFRawStream | null): PDFRef => {
+    for (const k of ["Alternates", "OPI", "Metadata", "ID"]) out.dict.delete(N(k));
+    if (mask) out.dict.set(N("SMask"), ctx.register(mask));
+    return ctx.register(out);
   };
   const filters = filterNames(d);
   try {
+    const sm = d.lookup(N("SMask"));
+    const mask = sm instanceof PDFRawStream ? await cutMask(sm) : null;
+    if (sm instanceof PDFRawStream && !mask) return null;
     if (filters.length === 1 && filters[0] === "DCTDecode" && cs.kind !== "indexed") {
       const rgba = await c.codec.resize({ jpeg: img.contents, width: w, height: h }, w, h);
       paint(rgba, 4, 0);
-      return ctx.register(jpegStream(ctx, d, cs, await c.codec.jpeg(rgba, w, h, 0.9), w, h));
+      return finish(jpegStream(ctx, d, cs, await c.codec.jpeg(rgba, w, h, 0.9), w, h), mask);
     }
     if (filters.every((f) => f === "FlateDecode" || f === "LZWDecode")) {
       const ch = cs.kind === "indexed" ? 1 : cs.channels;
@@ -536,7 +770,7 @@ async function blackenImage(c: Ctx, img: PDFRawStream, ctm: Matrix, rects: Rect[
         }
       }
       paint(px, ch, value);
-      return ctx.register(flateImage(ctx, d, px, w, h));
+      return finish(flateImage(ctx, d, px, w, h), mask);
     }
   } catch {
     return null;
@@ -556,7 +790,9 @@ export async function redactPdf(
   const ctx = doc.context;
   const stats: RedactStats = { glyphs: 0, images: 0, paths: 0, annotations: 0 };
   const pages = doc.getPages();
-  const removedAnnots = new Set<string>();
+  const removedAnnots = new Set<PDFRef>();
+  /** Merket innhold der noe er fjernet, per side. */
+  const mcids = new Map<PDFRef, Set<number>>();
   // Sladdemerkene er brukt (eller fjernet av den som sladder), og skal ikke stå igjen.
   removeRedactMarks(doc);
 
@@ -565,7 +801,8 @@ export async function redactPdf(
     if (!rects.length) continue;
     const content = pageContent(page);
     if (!content) throw new Error(`Innholdet på side ${index + 1} kan ikke leses, så det kan ikke sladdes trygt.`);
-    const c: Ctx = { doc, rects, stats, codec };
+    const c: Ctx = { doc, rects, stats, codec, mcids: new Set() };
+    mcids.set(page.ref, c.mcids);
     const r = await processStream(c, content, page.node.Resources(), IDENTITY, 0);
     if (r.resources) page.node.set(N("Resources"), r.resources);
     const edited = applyEdits(content, r.edits);
@@ -579,7 +816,7 @@ export async function redactPdf(
     // Kommentarer og skjemafelt i området.
     const annots = page.node.Annots();
     if (annots) {
-      const keep: PDFRef[] = [];
+      const keep: PDFObject[] = [];
       for (let i = 0; i < annots.size(); i++) {
         const ref = annots.get(i);
         const a = annots.lookupMaybe(i, PDFDict);
@@ -587,8 +824,8 @@ export async function redactPdf(
         const rect: Rect | null = box && box.length === 4 ? [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])] : null;
         if (rect && rects.some((x) => overlaps(rect, x))) {
           stats.annotations++;
-          if (ref instanceof PDFRef) removedAnnots.add(ref.toString());
-        } else if (ref instanceof PDFRef) keep.push(ref);
+          if (ref instanceof PDFRef) removedAnnots.add(ref);
+        } else keep.push(ref);
       }
       if (keep.length) page.node.set(N("Annots"), ctx.obj(keep));
       else page.node.delete(N("Annots"));
@@ -598,23 +835,32 @@ export async function redactPdf(
     for (const r of rects) page.drawRectangle({ x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1], color: rgb(0, 0, 0) });
   }
 
+  stats.annotations += removeRelated(doc, removedAnnots);
   // Skjemafelt som er fjernet, skal ikke stå igjen i skjemaet.
   const form = doc.catalog.lookupMaybe(N("AcroForm"), PDFDict);
+  // XFA er en egen kopi av hele skjemaet, med verdiene. Feltene på sidene virker uten.
+  form?.delete(N("XFA"));
+  doc.catalog.delete(N("NeedsRendering"));
+  const emptied: PDFRef[] = [];
   const fields = form?.lookupMaybe(N("Fields"), PDFArray);
   if (form && fields && removedAnnots.size) {
     const prune = (arr: PDFArray): PDFRef[] =>
       arr.asArray().filter((x): x is PDFRef => {
         if (!(x instanceof PDFRef)) return false;
-        if (removedAnnots.has(x.toString())) return false;
+        if (removedAnnots.has(x)) return false;
         const f = ctx.lookup(x);
         const kids = f instanceof PDFDict ? f.lookupMaybe(N("Kids"), PDFArray) : undefined;
         if (!kids) return true;
         const left = prune(kids);
         (f as PDFDict).set(N("Kids"), ctx.obj(left));
+        if (!left.length) emptied.push(x);
         return left.length > 0;
       });
     form.set(N("Fields"), ctx.obj(prune(fields)));
   }
+  cleanStructure(doc, mcids, removedAnnots);
+  // Slettes helt: andre deler av fila (strukturtreet, beregningsrekkefølgen) kan fortsatt peke til dem.
+  for (const ref of [...removedAnnots, ...emptied]) ctx.delete(ref);
   // Illustrator o.l. legger en full, redigerbar kopi av innholdet i PieceInfo.
   doc.catalog.delete(N("PieceInfo"));
   for (const page of pages) page.node.delete(N("PieceInfo"));
@@ -622,6 +868,74 @@ export async function redactPdf(
   // Alt som ikke lenger brukes (gamle innholdsstrømmer, bilder, kommentarer) fjernes fra fila.
   collectGarbage(ctx);
   return { bytes: await doc.save(), stats, hidden: removed };
+}
+
+/** Fjerner popup-vinduene og svarene til kommentarer som er fjernet. Gir antallet svar. */
+function removeRelated(doc: PDFDocument, removed: Set<PDFRef>): number {
+  if (!removed.size) return 0;
+  const ctx = doc.context;
+  const all = new Map<PDFRef, PDFDict>();
+  for (const page of doc.getPages()) {
+    for (const ref of page.node.Annots()?.asArray() ?? []) {
+      const d = ctx.lookup(ref);
+      if (ref instanceof PDFRef && d instanceof PDFDict) all.set(ref, d);
+    }
+  }
+  const gone = (v: unknown) => v instanceof PDFRef && removed.has(v);
+  let replies = 0;
+  // Svar på svar: gå gjennom til ingen flere faller bort.
+  for (let more = true; more; ) {
+    more = false;
+    for (const [ref, d] of all) {
+      if (removed.has(ref)) continue;
+      const popup = d.get(N("Subtype")) === N("Popup");
+      if (!gone(popup ? d.get(N("Parent")) : d.get(N("IRT")))) continue;
+      removed.add(ref);
+      if (!popup) replies++;
+      more = true;
+    }
+  }
+  // En popup kan også mangle Parent og bare være pekt til fra kommentaren.
+  for (const ref of [...removed]) {
+    const popup = ctx.lookupMaybe(ref, PDFDict)?.get(N("Popup"));
+    if (popup instanceof PDFRef) removed.add(popup);
+  }
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots();
+    if (!annots?.asArray().some(gone)) continue;
+    const keep = annots.asArray().filter((r) => !gone(r));
+    if (keep.length) page.node.set(N("Annots"), ctx.obj(keep));
+    else page.node.delete(N("Annots"));
+  }
+  return replies;
+}
+
+/**
+ * Strukturtreet (merkede PDF-er) har egne tekster for skjermlesere. De fjernes der
+ * innholdet de beskriver, er sladdet, også på nivåene over (f.eks. en hel figur).
+ */
+function cleanStructure(doc: PDFDocument, mcids: Map<PDFRef, Set<number>>, removed: Set<PDFRef>): void {
+  const ctx = doc.context;
+  const root = doc.catalog.lookupMaybe(N("StructTreeRoot"), PDFDict);
+  if (!root) return;
+  const seen = new Set<PDFDict>();
+  const visit = (v: PDFObject | undefined, page: PDFRef | null): boolean => {
+    const o = v instanceof PDFRef ? ctx.lookup(v) : v;
+    if (o instanceof PDFNumber) return !!page && !!mcids.get(page)?.has(o.asNumber());
+    // Alle delene må besøkes, så ikke stopp ved første treff.
+    if (o instanceof PDFArray) return o.asArray().map((x) => visit(x, page)).some(Boolean);
+    if (!(o instanceof PDFDict) || seen.has(o)) return false;
+    seen.add(o);
+    const pg = o.get(N("Pg"));
+    const own = pg instanceof PDFRef ? pg : page;
+    const obj = o.get(N("Obj"));
+    if (obj instanceof PDFRef) return removed.has(obj);
+    if (o.has(N("MCID"))) return visit(o.get(N("MCID")), own);
+    const hit = visit(o.get(N("K")), own);
+    if (hit) for (const k of [...TEXT_KEYS, "T"]) o.delete(N(k));
+    return hit;
+  };
+  visit(root, null);
 }
 
 // ---------- Skjult informasjon ----------

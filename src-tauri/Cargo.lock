@@ -262,7 +262,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "blad"
+name = "arkipdf"
 version = "0.9.0"
 dependencies = [
  "percent-encoding",

@@ -60,6 +60,7 @@ export function updateDocBar(): void {
 export async function saveAnnotations(saveAs = false, suffix = " (endret)"): Promise<boolean> {
   const tab = c.current;
   if (!tab) return false;
+  if (!(await confirmUnlocked(c.redactor.unlockedFor(tab.doc)))) return false;
   if (!(await writeReviewChanges(tab))) return false;
   let path = tab.path;
   if (tab.unsaved || saveAs) {
@@ -78,7 +79,10 @@ export async function saveAnnotations(saveAs = false, suffix = " (endret)"): Pro
     if (c.measure.dirty) bytes = await c.measure.writeTo(bytes);
     if (c.markup.dirty) bytes = await c.markup.writeTo(bytes);
     await writeFile(path, bytes);
+    // Områder som er valgt for sladding, men ikke låst, følger med over i den nye utgaven.
+    const redact = c.redactor.snapshot(tab.doc);
     await c.openPath(path, { page, bytes, replace: true });
+    if (!redact.file && c.current) c.redactor.restore(c.current.doc, redact);
     if (wasMeasuring) c.measure.open();
     if (wasMarking) c.markup.open();
     toast(`${what[0].toUpperCase()}${what.slice(1)} er lagret i fila`, "success");
@@ -89,6 +93,17 @@ export async function saveAnnotations(saveAs = false, suffix = " (endret)"): Pro
   } finally {
     b.done();
   }
+}
+
+/**
+ * Områder valgt for sladding fjerner ingenting før sladdingen låses. Si fra før fila
+ * lagres, så ingen sender den fra seg i den tro at den er sladdet.
+ */
+async function confirmUnlocked(n: number): Promise<boolean> {
+  if (!n) return true;
+  return confirmDialog(
+    `${n} ${n === 1 ? "område er valgt" : "områder er valgt"} for sladding, men sladdingen er ikke låst. Innholdet under står fortsatt i dokumentet, og alle som åpner fila, kan lese det.\n\nLagre uten å sladde?\n\n(Velg «Nei» og trykk «Lås sladding» i sladdeverktøyet først.)`,
+  );
 }
 
 /** Dokumentet med de utfylte skjemaverdiene (pdf.js skriver dem og utseendet deres inn i fila). */
@@ -114,6 +129,8 @@ export async function bakeForms(tab: OpenDoc): Promise<void> {
 export async function saveFlattened(): Promise<void> {
   const tab = c.current;
   if (!tab) return;
+  // Også forslag til sladding: en låst kopi er ofte den som sendes ut.
+  if (!(await confirmUnlocked(c.redactor.pendingFor(tab.doc)))) return;
   const target = await pickSavePath(tab.path.replace(/\.pdf$/i, " (låst).pdf"), "Lagre låst kopi");
   if (!target || c.current !== tab) return;
   const b = busy("Lagrer låst kopi…");
@@ -152,8 +169,13 @@ export async function saveDoc(saveAs = false, suffix = " (endret)"): Promise<voi
   if (!(await writeReviewChanges(tab))) return;
   // Mål og markeringer skrives inn i hele dokumentet, med sideendringene, som så åpnes på nytt.
   if (c.measure.dirty || c.markup.dirty || tab.formsDirty) return void (await saveAnnotations(saveAs, suffix));
+  const unlocked = c.redactor.unlockedFor(tab.doc);
+  if (!tab.unsaved && !tab.modified && !saveAs) {
+    if (unlocked) toast("Ingenting er lagret eller fjernet ennå. Trykk «Lås sladding» for å fjerne innholdet i områdene, og lagre etterpå.", "info");
+    return;
+  }
+  if (!(await confirmUnlocked(unlocked))) return;
   if (tab.unsaved) return saveUnsaved();
-  if (!tab.modified && !saveAs) return;
   if (!saveAs && !(await confirmSigned(tab))) return;
   let target = tab.path;
   if (saveAs) {
@@ -163,10 +185,12 @@ export async function saveDoc(saveAs = false, suffix = " (endret)"): Promise<voi
   }
   const b = busy("Lagrer…");
   try {
-    await writeFile(target, tab.bytes);
+    const bytes = tab.bytes;
+    await writeFile(target, bytes);
     tab.path = target;
     tab.name = baseName(target);
-    tab.modified = false;
+    // Er dokumentet endret mens det ble skrevet, er den endringen ikke lagret.
+    if (tab.bytes === bytes) tab.modified = false;
     rememberFile(target, tab.name, c.viewer.current);
     await c.updateTitle();
     c.refresh();

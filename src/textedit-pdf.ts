@@ -90,6 +90,21 @@ export interface Op {
 const isWs = (c: number) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
 const isDelim = (c: number) => c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37;
 
+/**
+ * Slutten på et innebygd bilde (etter EI). Bildedata kan tilfeldigvis inneholde
+ * «EI», så det som følger, må også se ut som innhold (lesbare tegn).
+ */
+function endOfInlineImage(data: Uint8Array, from: number): number {
+  const n = data.length;
+  for (const strict of [true, false]) {
+    for (let i = from; i < n - 1; i++) {
+      if (data[i] !== 69 || data[i + 1] !== 73 || (i + 2 < n && !isWs(data[i + 2])) || (strict && !isWs(data[i - 1]))) continue;
+      if (data.subarray(i + 2, i + 14).every((b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b < 127))) return i + 2;
+    }
+  }
+  return n;
+}
+
 /** Deler en innholdsstrøm i operatorer med operander og byte-posisjoner. */
 export function parseContent(data: Uint8Array): Op[] {
   const ops: Op[] = [];
@@ -220,9 +235,9 @@ export function parseContent(data: Uint8Array): Op[] {
       continue;
     }
     if (t.v === "BI") {
-      // Innebygd bilde: hopp til EI.
-      while (i < n - 1 && !(data[i] === 69 && data[i + 1] === 73 && isWs(data[i - 1]) && (i + 2 >= n || isWs(data[i + 2])))) i++;
-      i += 2;
+      // Innebygd bilde: hopp til EI. Gis som én operator, «BI», fra BI til og med EI.
+      i = endOfInlineImage(data, i);
+      ops.push({ op: "BI", args: [], start: t.s, end: i });
       args = [];
       continue;
     }
@@ -237,6 +252,8 @@ export function parseContent(data: Uint8Array): Op[] {
 export interface FontInfo {
   baseFont: string;
   twoByte: boolean;
+  /** Teksten går nedover (loddrett skrift). */
+  vertical?: boolean;
   /** Bredde i tekstrom-enheter (1 = skriftstørrelsen) for en kode. */
   width: (code: number) => number;
 }
@@ -269,7 +286,7 @@ export function fontInfo(dict: PDFDict): FontInfo {
         }
       }
     }
-    return { baseFont: (desc?.lookup(N("BaseFont")) as PDFName | undefined)?.decodeText?.() ?? baseFont, twoByte: true, width: (c) => (widths.get(c) ?? dw) / 1000 };
+    return { baseFont: (desc?.lookup(N("BaseFont")) as PDFName | undefined)?.decodeText?.() ?? baseFont, twoByte: true, vertical: !!dict.lookup(N("Encoding"))?.toString().endsWith("-V"), width: (c) => (widths.get(c) ?? dw) / 1000 };
   }
   const first = num(dict.lookup(N("FirstChar")));
   const widths = dict.lookupMaybe(N("Widths"), PDFArray)?.asArray().map((x) => num(dict.context.lookup(x))) ?? [];
