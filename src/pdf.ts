@@ -215,14 +215,24 @@ export class ThumbCache {
   private urls = new Map<number, string>();
   private pending = new Map<number, Promise<string>>();
   private queue = new RenderQueue(2);
+  /** Øker når miniatyrene må tegnes på nytt; bilder fra før det lagres ikke. */
+  private gen = 0;
 
   constructor(private readonly doc: PDFDocumentProxy, private readonly width = 220) {}
+
+  /** Glemmer miniatyrene, så de tegnes på nytt neste gang de trengs. */
+  reset(): void {
+    this.gen++;
+    this.dispose();
+    this.pending.clear();
+  }
 
   get(index: number): Promise<string> {
     const url = this.urls.get(index);
     if (url) return Promise.resolve(url);
     let p = this.pending.get(index);
     if (!p) {
+      const gen = this.gen;
       p = this.queue.run(async () => {
         const page = await this.doc.getPage(index + 1);
         const base = page.getViewport({ scale: 1 });
@@ -232,6 +242,7 @@ export class ThumbCache {
         const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
         canvas.width = canvas.height = 0;
         const u = blob ? URL.createObjectURL(blob) : "";
+        if (gen !== this.gen) return u;
         this.urls.set(index, u);
         this.pending.delete(index);
         return u;

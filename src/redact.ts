@@ -53,6 +53,10 @@ export class Redactor {
   onApply: (areas: RedactArea[]) => Promise<boolean> = async () => false;
   /** Lagrer områdene som sladdemerker uten å sladde (sladding i to trinn). */
   onMarkForReview: (areas: RedactArea[]) => Promise<boolean> = async () => false;
+  /** Merkingene i dokumentet er endret (sidepanelet viser dem på miniatyrene). */
+  onMarks: (doc: PDFDocumentProxy | null, areas: RedactArea[]) => void = () => {};
+  /** Sladdemerkene i fila er skjult i visningen; miniatyrene må tegnes på nytt. */
+  onFileMarksHidden: (doc: PDFDocumentProxy) => void = () => {};
   /** Dokumentet som ble åpnet, har sladdemerker (forslag til sladding). */
   onMarksInFile: (doc: PDFDocumentProxy, count: number) => void = () => {};
 
@@ -152,7 +156,9 @@ export class Redactor {
     // Merkene i fila tegnes ikke; merkingene her viser dem (og endringer i dem) i stedet.
     void hideRedactAnnotations(doc)
       .then((hidden) => {
-        if (hidden && this.doc === doc) this.viewer.redrawPages();
+        if (!hidden) return;
+        if (this.doc === doc) this.viewer.redrawPages();
+        this.onFileMarksHidden(doc);
       })
       .catch(() => {});
     if (this.doc !== doc) return;
@@ -210,6 +216,7 @@ export class Redactor {
 
   private refreshBar(): void {
     const n = this.marks.length;
+    this.onMarks(this.doc, this.marks);
     this.applyBtn.disabled = !n;
     this.applyBtn.querySelector("span")!.textContent = n ? `Lås sladding (${n})` : "Lås sladding";
     const inFile = this.doc ? this.fileMarks.get(this.doc) : undefined;

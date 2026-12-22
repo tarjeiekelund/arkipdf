@@ -548,6 +548,24 @@ main {
   max-height: 160px;
 }
 
+/* Forslag til sladding på miniatyrene (som rammene i dokumentet). */
+.thumb-page {
+  position: relative;
+  display: block;
+}
+
+.thumb-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.thumb-mark {
+  position: absolute;
+  background: rgb(0 0 0 / 0.45);
+  outline: 1px solid #d9291f;
+}
+
 .thumb-item.active .thumb-img {
   box-shadow: 0 0 0 2px var(--chrome), 0 0 0 5px var(--accent);
 }

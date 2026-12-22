@@ -94,6 +94,15 @@ redactor.onChange = () => refresh();
 redactor.onApply = (areas) => applyRedaction(areas);
 redactor.onMarkForReview = (areas) => markRedactionForReview(areas);
 setReviewPending((t) => !!redactor.reviewChanges(t.doc));
+redactor.onMarks = (doc, areas) => {
+  if (current?.doc === doc) sidebar.showMarks(areas);
+};
+redactor.onFileMarksHidden = (doc) => {
+  const tab = tabs.find((t) => t.doc === doc);
+  if (!tab) return;
+  tab.thumbs.reset();
+  if (tab === current) sidebar.reloadImages();
+};
 redactor.onMarksInFile = (doc, n) => {
   if (current?.doc !== doc) return;
   toast(`Dokumentet har forslag til sladding (${n} ${n === 1 ? "område" : "områder"}) som ikke er låst. Åpne «Sladd» for å se over og låse sladdingen.`);
