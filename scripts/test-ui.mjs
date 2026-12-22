@@ -565,6 +565,28 @@ try {
     });
     await p.close();
   }
+  // Store ark kan ha UserUnit: én enhet i PDF-en er da mer enn 1/72" på arket.
+  {
+    const doc = await PDFDocument.create();
+    const pg = doc.addPage([400, 300]);
+    pg.drawText("Stort ark", { x: 10, y: 280, size: 10 });
+    pg.node.set(PDFName.of("UserUnit"), doc.context.obj(2));
+    const big = join(dir, "userunit.pdf");
+    writeFileSync(big, await doc.save());
+    const p = await openApp(1366, big);
+    await check("Mål på ark med UserUnit", async () => {
+      await p.keyboard.press("m");
+      await p.selectOption(".measure-bar select", "100");
+      const b = await p.locator(".page canvas").first().boundingBox();
+      // Halve bredden: 200 enheter = 400 punkter = 141,1 mm på arket = 14,11 m i 1:100.
+      await p.mouse.click(b.x + b.width * 0.25, b.y + b.height / 2);
+      await p.mouse.click(b.x + b.width * 0.75, b.y + b.height / 2);
+      await p.waitForSelector(".measure-list li");
+      const t = await p.textContent(".measure-list .measure-value");
+      assert.ok(Math.abs(parseFloat(t.replace(",", ".")) - 14.11) < 0.15, t);
+    });
+    await p.close();
+  }
 } finally {
   await browser.close();
   await server.close();
