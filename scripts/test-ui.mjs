@@ -5,7 +5,7 @@
 // virker, og at gulmerking og sladding fungerer fra start til slutt.
 // Krever Playwright med Chromium (npx playwright install chromium).
 import { createServer } from "vite";
-import { PDFDocument, StandardFonts } from "pdf-lib";
+import { PDFDocument, PDFName, PDFOperator, StandardFonts } from "pdf-lib";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,6 +49,21 @@ const formFile = join(dir, "skjema.pdf");
   );
   doc.getForm().createTextField("navn").addToPage(page, { x: 60, y: 600, width: 200, height: 24 });
   writeFileSync(formFile, await doc.save());
+}
+
+// Skannet tegning: et svart bilde på 16 × 16 piksler, TIF-komprimert (CCITT gruppe 4).
+const scanFile = join(dir, "skannet.pdf");
+{
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([400, 400]);
+  page.drawText("Skannet", { x: 20, y: 370, size: 12, font: await doc.embedFont(StandardFonts.Helvetica) });
+  // Første rad: 0 hvite og 16 svarte. De neste er like (V0 V0), og så slutt på bildet (EOFB).
+  const bits = "001" + "00110101" + "0000010111" + "11".repeat(15) + "000000000001".repeat(2);
+  const data = Uint8Array.from(bits.match(/.{1,8}/g), (b) => parseInt(b.padEnd(8, "0"), 2));
+  const image = doc.context.stream(data, { Type: "XObject", Subtype: "Image", Width: 16, Height: 16, BitsPerComponent: 1, ColorSpace: "DeviceGray", Filter: "CCITTFaxDecode", DecodeParms: { K: -1, Columns: 16, Rows: 16 } });
+  page.node.setXObject(PDFName.of("Im"), doc.context.register(image));
+  page.pushOperators(PDFOperator.of("q 200 0 0 200 100 100 cm /Im Do Q"));
+  writeFileSync(scanFile, await doc.save());
 }
 
 const server = await createServer({ server: { port: 5199, strictPort: false }, logLevel: "error" });
@@ -356,6 +371,13 @@ try {
     });
     await p.close();
   }
+  await check("Skannet tegning (TIF-komprimert) vises", async () => {
+    const p = await openApp(1280, scanFile);
+    await p.waitForTimeout(1000);
+    const [r] = await p.$eval(".page canvas", (c) => [...c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data]);
+    assert.ok(r < 50, `midt i bildet skal være svart (${r})`);
+    await p.close();
+  });
   // Sladding som ikke er låst: valgte områder går ikke tapt i det stille, og ingen får
   // en usladdet fil uten å bli advart.
   {
