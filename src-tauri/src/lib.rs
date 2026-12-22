@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod migrate;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -154,7 +157,19 @@ fn relaunched(app: &AppHandle, argv: Vec<String>) {
     let Some(w) = windows.get(&focused).or_else(|| windows.get("main")).or_else(|| windows.values().next()) else {
         return;
     };
-    let _ = app.emit_to(EventTarget::webview_window(w.label()), "open-files", launch);
+    // Er vinduet ikke ferdig startet (flere filer valgt i Utforsker gir én oppstart
+    // hver), legges filene til dem det henter selv i `startup_files`.
+    let waiting = match app.state::<Windows>().pending.lock().unwrap().get_mut(w.label()) {
+        Some(p) => {
+            p.0 |= launch.0;
+            p.1.extend(launch.1.iter().cloned());
+            true
+        }
+        None => false,
+    };
+    if !waiting {
+        let _ = app.emit_to(EventTarget::webview_window(w.label()), "open-files", launch);
+    }
     let _ = w.unminimize();
     let _ = w.set_focus();
 }
@@ -165,6 +180,13 @@ pub fn run() {
     let windows = Windows::default();
     windows.pending.lock().unwrap().insert("main".into(), launch_files(&first));
     *windows.focused.lock().unwrap() = "main".into();
+
+    let context = tauri::generate_context!();
+    // Før det første vinduet lages, for da opprettes mappa til den nye app-ID-en.
+    #[cfg(windows)]
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        migrate::move_data(Path::new(&base), &context.config().identifier, 15, std::time::Duration::from_millis(200));
+    }
 
     tauri::Builder::default()
         // Én prosess: åpnes ArkiPDF på nytt (f.eks. dobbeltklikk på en PDF),
@@ -179,7 +201,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![read_file, write_file, existing_files, startup_files, open_window, read_font, convert_office])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("ArkiPDF kunne ikke starte");
 }
 
@@ -201,6 +223,8 @@ mod office {
         .any(|e| lower.ends_with(e))
     }
 
+    // `AutomationSecurity = 3` slår av makroer. Uten det kjører Office makroene i
+    // dokumenter som åpnes av et annet program, uten å spørre.
     #[cfg(windows)]
     const WORD: &str = r#"
 $ErrorActionPreference = 'Stop'
@@ -208,6 +232,7 @@ $app = New-Object -ComObject Word.Application
 try {
   $app.Visible = $false
   $app.DisplayAlerts = 0
+  $app.AutomationSecurity = 3
   $doc = $app.Documents.Open($env:ARKIPDF_IN, $false, $true, $false)
   try { $doc.ExportAsFixedFormat($env:ARKIPDF_OUT, 17) } finally { $doc.Close(0) }
 } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
@@ -220,19 +245,24 @@ $app = New-Object -ComObject Excel.Application
 try {
   $app.Visible = $false
   $app.DisplayAlerts = $false
+  $app.AutomationSecurity = 3
   $wb = $app.Workbooks.Open($env:ARKIPDF_IN, 0, $true)
   try { $wb.ExportAsFixedFormat(0, $env:ARKIPDF_OUT) } finally { $wb.Close($false) }
 } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
 "#;
 
+    // PowerPoint har bare én prosess, så `$app` kan være den brukeren jobber i: den
+    // avsluttes bare når ingen presentasjoner er åpne, og innstillingen settes tilbake.
     #[cfg(windows)]
     const POWERPOINT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $app = New-Object -ComObject PowerPoint.Application
+$before = $app.AutomationSecurity
 try {
+  $app.AutomationSecurity = 3
   $p = $app.Presentations.Open($env:ARKIPDF_IN, -1, 0, 0)
   try { $p.SaveAs($env:ARKIPDF_OUT, 32) } finally { $p.Close() }
-} finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
+} finally { $app.AutomationSecurity = $before; if ($app.Presentations.Count -eq 0) { $app.Quit() }; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
 "#;
 
     #[cfg(windows)]

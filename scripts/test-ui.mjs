@@ -176,6 +176,63 @@ try {
   });
   await page.close();
 
+  // Som i Windows-appen: Utforsker starter ArkiPDF én gang per markert fil.
+  {
+    const p = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+    p.on("pageerror", (e) => errors.push(`sammenslåing: ${e.message}`));
+    await p.addInitScript(() => {
+      const callbacks = {};
+      let n = 0;
+      window.__launch = (merge, files) => callbacks[window.__openFiles]({ event: "open-files", id: 1, payload: [merge, files] });
+      window.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+        transformCallback: (cb) => ((callbacks[++n] = cb), n),
+        invoke: async (cmd, args) => {
+          if (cmd === "startup_files") {
+            window.__listeningFirst = !!window.__openFiles;
+            return [true, ["C:\\p\\tegning 10.pdf"]];
+          }
+          if (cmd === "plugin:event|listen" && args.event === "open-files") window.__openFiles = args.handler;
+          return null;
+        },
+      };
+    });
+    await p.goto(url);
+    const names = () => p.$$eval(".file-list .file-name", (els) => els.map((e) => e.textContent));
+    await check("Filer fra Utforsker samles i én sammenslåing", async () => {
+      await p.waitForFunction(() => window.__listeningFirst !== undefined);
+      assert.ok(await p.evaluate(() => window.__listeningFirst), "lytter før oppstartsfilene hentes");
+      await p.evaluate(() => {
+        window.__launch(true, ["C:\\p\\tegning 2.pdf"]);
+        window.__launch(true, ["C:\\p\\Beskrivelse.docx"]);
+      });
+      await p.waitForSelector(".file-list li");
+      assert.deepEqual(await names(), ["Beskrivelse.docx", "tegning 2.pdf", "tegning 10.pdf"]);
+      await p.evaluate(() => window.__launch(true, ["C:\\p\\vedlegg.png"]));
+      await p.waitForFunction(() => document.querySelectorAll(".file-list li").length === 4);
+      assert.equal(await p.$$eval(".backdrop", (e) => e.length), 1, "én dialog");
+      await p.click('.modal footer button:has-text("Avbryt")');
+      await p.evaluate(() => window.__launch(true, ["C:\\p\\ny.pdf"]));
+      await p.waitForSelector(".file-list li");
+      assert.deepEqual(await names(), ["ny.pdf"], "ny dialog etter at den forrige er lukket");
+    });
+    await p.close();
+  }
+
+  // Startsiden forteller om Office, og knappene får plass i et smalt vindu.
+  {
+    const p = await browser.newPage({ viewport: { width: 640, height: 600 } });
+    p.on("pageerror", (e) => errors.push(`startside: ${e.message}`));
+    await p.goto(url);
+    await check("Startsiden: Office til PDF", async () => {
+      const b = await p.locator('.empty button:has-text("Office til PDF")').boundingBox();
+      assert.ok(b && b.x >= 0 && b.x + b.width <= 640, JSON.stringify(b));
+      await p.click('.empty button:has-text("Office til PDF")');
+      await p.waitForSelector('#toast:has-text("Windows-appen")');
+    });
+    await p.close();
+  }
+
   // Sidepanelet vises når appen starter, og knappen ytterst til venstre skjuler og viser det.
   {
     const p = await openApp(1366);

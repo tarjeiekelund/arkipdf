@@ -51,6 +51,10 @@ jobs:
       - name: Selvtest av PDF-redigering
         run: npm test
 
+      - name: Selvtest av flytting av innstillinger
+        shell: bash
+        run: rustc --edition 2021 --test src-tauri/src/migrate.rs -o "$RUNNER_TEMP/migrate-test.exe" && "$RUNNER_TEMP/migrate-test.exe"
+
       - name: Bygg installer
         if: ${{ env.RELEASE_TAG == '' }}
         run: npx tauri build

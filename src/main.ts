@@ -6,7 +6,7 @@ import { normalizeImage } from "./images";
 import { openExportDialog, type ExportFormat } from "./export";
 import { copyMarkupDoc, Markup, reorderMarkupDoc } from "./markup";
 import { copyMeasureDoc, Measure, reorderMeasureDoc } from "./measure";
-import { openMergeDialog } from "./merge";
+import { gatherMerge, openMergeDialog } from "./merge";
 import { Organizer } from "./organize";
 import { loadPdf, pdfjs, ThumbCache, type PDFDocumentProxy } from "./pdf";
 import {
@@ -17,6 +17,7 @@ import {
   onCloseRequested,
   onFilesDropped,
   convertOffice,
+  pickOffice,
   OFFICE_FILE,
   onLaunchFiles,
   openFile,
@@ -220,7 +221,7 @@ const sidebar = new Sidebar({
   onChange: () => refresh(),
 });
 const content = h("section", { class: "content" });
-const dropOverlay = h("div", { class: "drop-overlay" }, h("div", {}, "Slipp PDF-en her"));
+const dropOverlay = h("div", { class: "drop-overlay" }, h("div", {}, "Slipp PDF, bilde eller Office-fil her"));
 root.append(tabBar.el, toolbar.el, h("main", {}, sidebar.el, content), dropOverlay);
 
 // ---------- Oppdatering av tilstand ----------
@@ -324,7 +325,22 @@ async function openDialog(): Promise<void> {
 
 /** Åpner flere filer, hver i sin fane (én om gangen, så den siste vises til slutt). Bilder blir PDF-er. */
 async function openPaths(paths: string[]): Promise<void> {
-  for (const p of paths) await (IMAGE_FILE.test(p) ? openImage(p) : OFFICE_FILE.test(p) ? openOffice(p) : openPath(p));
+  // Flere filer valgt i Utforsker kommer hver for seg; de venter på tur.
+  const run = opening.then(async () => {
+    for (const p of paths) await (IMAGE_FILE.test(p) ? openImage(p) : OFFICE_FILE.test(p) ? openOffice(p) : openPath(p));
+  });
+  opening = run.catch(() => {});
+  await run;
+}
+let opening: Promise<void> = Promise.resolve();
+
+/** «Office til PDF…» på startsiden. */
+async function openOfficeDialog(): Promise<void> {
+  try {
+    await openPaths(await pickOffice());
+  } catch (e) {
+    toast(errorMessage(e), "error");
+  }
 }
 
 /** Gjør et Word-, Excel- eller PowerPoint-dokument om til PDF (med Office på PC-en) og åpner resultatet. */
@@ -472,7 +488,7 @@ function updateTitle(): Promise<void> {
 /** Viser fanen som er valgt (eller startsiden) i innholdsfeltet. */
 function showCurrent(): void {
   if (!current) {
-    content.replaceChildren(startPage(() => void openDialog(), (path) => void openPath(path)));
+    content.replaceChildren(startPage(() => void openDialog(), () => void openOfficeDialog(), (path) => void openPath(path)));
     refresh();
     return;
   }
@@ -830,13 +846,15 @@ onCloseRequested(confirmQuit);
 
 /** Filer fra Utforsker (dobbeltklikk, «Åpne med», «Send til»): åpnes i faner, eller i sammenslåingen. */
 function openLaunched({ files, merge }: { files: string[]; merge: boolean }): void {
-  if (merge && files.length) openMergeDialog(files, showMerged);
+  if (merge && files.length) gatherMerge(files, showMerged);
   else void openPaths(files);
 }
 
 showCurrent();
-void startupFiles().then(openLaunched);
+// ArkiPDF kjører i ett vindu: filer som åpnes mens det er åpent, kommer via
+// onLaunchFiles. Den må lytte før oppstartsfilene hentes, så ingen faller mellom.
+void onLaunchFiles(openLaunched)
+  .then(startupFiles)
+  .then(openLaunched);
 // Litt etter oppstart, så det ikke konkurrerer med å åpne filer.
 setTimeout(() => void checkForUpdates(), 5000);
-// ArkiPDF kjører i ett vindu: filer som åpnes mens det er åpent, kommer hit.
-onLaunchFiles(openLaunched);

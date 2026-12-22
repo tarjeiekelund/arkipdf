@@ -78,8 +78,8 @@ export class Toolbar {
       { class: "tb-zone tb-file" },
       this.sidebarBtn,
       h("span", { class: "sep tb-sidebar" }),
-      button("Åpne", "open", () => a.open(), { title: "Åpne PDF, eller gjør bilder om til PDF (Ctrl+O)", className: "tb-label" }),
-      button("Slå sammen", "merge", () => a.merge(), { title: "Slå sammen PDF-er og bilder (Ctrl+M)", className: "tb-label" }),
+      button("Åpne", "open", () => a.open(), { title: "Åpne PDF, eller gjør bilder, Word, Excel og PowerPoint om til PDF (Ctrl+O)", className: "tb-label" }),
+      button("Slå sammen", "merge", () => a.merge(), { title: "Slå sammen PDF-er, bilder og Office-dokumenter (Ctrl+M)", className: "tb-label" }),
       this.docBtn,
     );
 

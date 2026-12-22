@@ -829,6 +829,13 @@ main {
   letter-spacing: -0.03em;
 }
 
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
 .empty h1.wordmark {
   margin: 4px 0 0;
   font-size: 64px;

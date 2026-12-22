@@ -19,7 +19,7 @@ export interface OpenedFile {
 
 const pdfFilter = [{ name: "PDF-dokumenter", extensions: ["pdf"] }];
 const IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
-const OFFICE_EXTENSIONS = ["docx", "doc", "rtf", "odt", "xlsx", "xls", "ods", "pptx", "ppt", "odp"];
+const OFFICE_EXTENSIONS = ["docx", "doc", "docm", "rtf", "odt", "xlsx", "xls", "xlsm", "ods", "pptx", "ppt", "pptm", "odp"];
 const openFilter = [
   { name: "PDF, bilder og Office", extensions: ["pdf", ...IMAGE_EXTENSIONS, ...OFFICE_EXTENSIONS] },
   { name: "PDF-dokumenter", extensions: ["pdf"] },
@@ -104,6 +104,14 @@ export async function pickSavePath(defaultPath: string, title = "Lagre som"): Pr
   return dialog.save({ defaultPath, filters: pdfFilter, title });
 }
 
+/** Velg Word-, Excel- og PowerPoint-dokumenter som skal bli PDF. */
+export async function pickOffice(): Promise<string[]> {
+  if (!isTauri) throw new Error("Omgjøring av Word, Excel og PowerPoint virker bare i Windows-appen.");
+  const res = await dialog.open({ multiple: true, directory: false, filters: [{ name: "Word, Excel og PowerPoint", extensions: OFFICE_EXTENSIONS }], title: "Velg dokumenter som skal bli PDF" });
+  if (!res) return [];
+  return Array.isArray(res) ? res : [res];
+}
+
 export async function pickFolder(title: string, defaultPath?: string): Promise<string | null> {
   if (!isTauri) return "";
   const res = await dialog.open({ directory: true, multiple: false, title, defaultPath });
@@ -158,9 +166,9 @@ export async function startupFiles(): Promise<{ files: string[]; merge: boolean 
  * Filer som åpnes mens ArkiPDF allerede kjører (dobbeltklikk, «Send til»):
  * den nye oppstarten sender dem til vinduet som sist hadde fokus.
  */
-export function onLaunchFiles(handler: (launch: { files: string[]; merge: boolean }) => void): void {
+export async function onLaunchFiles(handler: (launch: { files: string[]; merge: boolean }) => void): Promise<void> {
   if (!isTauri) return;
-  void getCurrentWebviewWindow().listen<[boolean, string[]]>("open-files", (e) => handler({ merge: e.payload[0], files: e.payload[1] }));
+  await getCurrentWebviewWindow().listen<[boolean, string[]]>("open-files", (e) => handler({ merge: e.payload[0], files: e.payload[1] }));
 }
 
 /** Åpner filene i et nytt ArkiPDF-vindu. */
