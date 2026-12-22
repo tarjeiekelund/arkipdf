@@ -6,7 +6,7 @@
 // målestokk) og «Tilpass». Finnes ikke PDF-motoren, tegnes sidene som bilder
 // i stedet, med riktig papirformat for hver side.
 import { extractPages } from "./edit";
-import { parsePageRange, renderPageToCanvas, type PDFDocumentProxy } from "./pdf";
+import { loadPdf, parsePageRange, renderPageToCanvas, type PDFDocumentProxy } from "./pdf";
 import { busy, button, errorMessage, h, modal, nextFrame, toast } from "./ui";
 
 /** Største bilde per side ved bildeutskrift (piksler). */
@@ -74,11 +74,29 @@ export function openPrintDialog(doc: PDFDocumentProxy, bytes: Uint8Array, name: 
       return;
     }
     close();
-    if (method === "vector") await printVector(bytes, name, pages, n);
+    if (method === "vector" && (await vectorBlocked(doc, bytes, pages.length === n))) {
+      toast("PDF-en er passordbeskyttet, så sidene skrives ut som bilder.", "info");
+      await printRaster(doc, pages, Number(quality.value));
+    } else if (method === "vector") await printVector(bytes, name, pages, n);
     else await printRaster(doc, pages, Number(quality.value));
   };
 
   const close = modal("Skriv ut", body, [button("Avbryt", null, () => close()), button("Skriv ut…", "print", () => void go(), { primary: true })]);
+}
+
+/**
+ * Om en kryptert PDF må skrives ut som bilder: PDF-motoren ville bedt om passordet i en
+ * usynlig ramme, og et utvalg av sidene kan ikke hentes ut av en kryptert fil.
+ */
+async function vectorBlocked(doc: PDFDocumentProxy, bytes: Uint8Array, all: boolean): Promise<boolean> {
+  if (!(await doc.getPermissions())) return false;
+  if (!all) return true;
+  try {
+    void (await loadPdf(bytes)).loadingTask.destroy();
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 /** Sender (et utvalg av) PDF-en til den innebygde PDF-motoren for utskrift. */
@@ -121,7 +139,7 @@ async function printVector(bytes: Uint8Array, name: string, pages: number[], tot
 /** Tegner sidene som bilder, med riktig papirformat per side. */
 async function printRaster(doc: PDFDocumentProxy, pages: number[], dpi: number): Promise<void> {
   cleanup?.();
-  const b = busy("Klargjør utskrift…");
+  const b = busy("Klargjør utskrift…", true);
   const urls: string[] = [];
   const container = h("div", { id: "print-container" });
   const style = h("style");

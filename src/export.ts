@@ -178,7 +178,7 @@ async function openAsNew(o: ExportOptions, pages: number[], stem: string): Promi
 }
 
 async function exportPdfs(bytes: Uint8Array, name: string, pages: number[], target: (idx: number) => string, folder: string): Promise<void> {
-  const b = busy("Lagrer sider…");
+  const b = busy("Lagrer sider…", true);
   let written = 0;
   try {
     for await (const page of splitPages(bytes, pages, name)) {
@@ -197,7 +197,7 @@ async function exportPdfs(bytes: Uint8Array, name: string, pages: number[], targ
 }
 
 async function exportPng(doc: PDFDocumentProxy, pages: number[], dpi: number, target: (idx: number) => string, folder: string): Promise<void> {
-  const b = busy("Eksporterer…");
+  const b = busy("Eksporterer…", true);
   let written = 0;
   let lowestDpi = dpi;
   try {

@@ -141,6 +141,22 @@ export async function writeFile(path: string, bytes: Uint8Array): Promise<void> 
   await invoke("write_file", bytes, { headers: { path: encodeURIComponent(path) } });
 }
 
+const stamps = new WeakMap<Uint8Array, string>();
+let stampCount = 0;
+/** Kjennetegn på utgaven av fila på disken; endres når et program skriver den på nytt. Null når den ikke finnes. */
+export async function fileStamp(path: string): Promise<string | null> {
+  if (isTauri) return invoke<string | null>("file_stamp", { path }).catch(() => null);
+  const b = browserFiles.get(path);
+  if (!b) return null;
+  if (!stamps.has(b)) stamps.set(b, String(++stampCount));
+  return stamps.get(b)!;
+}
+
+/** Kaller `handler` når vinduet får fokus igjen (f.eks. etter arbeid i et annet program). */
+export function onWindowFocus(handler: () => void): void {
+  window.addEventListener("focus", handler);
+}
+
 /** Stiene som finnes fra før (alltid tom i nettleseren, der filene lastes ned). */
 export async function existingFiles(paths: string[]): Promise<string[]> {
   if (!isTauri || !paths.length) return [];
@@ -277,7 +293,7 @@ export async function confirmDialog(message: string, title = "ArkiPDF"): Promise
   return dialog.ask(message, { title, kind: "warning", okLabel: "Ja", cancelLabel: "Nei" });
 }
 
-/** Filer dratt inn i vinduet. I nettleseren håndteres dette via DOM-hendelser. */
+/** Filer dratt inn i vinduet (tom liste når ingen av dem kan åpnes). I nettleseren håndteres dette via DOM-hendelser. */
 export function onFilesDropped(handler: (paths: string[]) => void, setHover: (on: boolean) => void): void {
   if (isTauri) {
     void getCurrentWebview().onDragDropEvent((e) => {
@@ -286,8 +302,7 @@ export function onFilesDropped(handler: (paths: string[]) => void, setHover: (on
       else if (p.type === "leave") setHover(false);
       else if (p.type === "drop") {
         setHover(false);
-        const pdfs = p.paths.filter(openable);
-        if (pdfs.length) handler(pdfs);
+        if (p.paths.length) handler(p.paths.filter(openable));
       }
     });
     return;
@@ -311,6 +326,6 @@ export function onFilesDropped(handler: (paths: string[]) => void, setHover: (on
       browserFiles.set(f.name, new Uint8Array(await f.arrayBuffer()));
       paths.push(f.name);
     }
-    if (paths.length) handler(paths);
+    handler(paths);
   });
 }

@@ -23,6 +23,13 @@ export async function rearrangePages(bytes: Uint8Array, items: PageItem[], name 
   const doc = await load(bytes, name);
   const pages = doc.getPages();
   for (const it of items) if (!pages[it.src]) throw new Error(`Side ${it.src + 1} finnes ikke.`);
+  // Format, rotasjon og ressurser kan være arvet fra sidetreet, som bygges om under.
+  for (const { node } of pages) {
+    for (const k of ["Resources", "MediaBox", "CropBox", "Rotate"].map((x) => PDFName.of(x))) {
+      const v = node.getInheritableAttribute(k);
+      if (v && !node.get(k)) node.set(k, v);
+    }
+  }
   for (let i = pages.length - 1; i >= 0; i--) doc.removePage(i);
   for (const it of items) {
     const page = pages[it.src];
@@ -42,14 +49,18 @@ export async function mergePdfs(
 ): Promise<Uint8Array> {
   const out = await PDFDocument.create();
   const bookmarks: Array<{ title: string; page: PDFRef }> = [];
+  const layers = new Layers(out);
   for (let i = 0; i < files.length; i++) {
     const src = await load(files[i].bytes, files[i].name);
-    const copied = await out.copyPages(src, src.getPageIndices());
-    for (const p of copied) out.addPage(p);
-    if (copied.length) bookmarks.push({ title: files[i].name.replace(/\.pdf$/i, ""), page: copied[0].ref });
+    const name = files[i].name.replace(/\.pdf$/i, "");
+    const copier = PDFObjectCopier.for(src.context, out.context);
+    const refs = copyInto(out, src, src.getPageIndices(), copier);
+    layers.add(src, copier, files.length > 1 ? name : null);
+    if (refs.length) bookmarks.push({ title: name, page: refs[0] });
     onProgress?.(i + 1);
   }
   addBookmarks(out, bookmarks);
+  layers.finish();
   return out.save();
 }
 
@@ -72,13 +83,78 @@ export async function* splitPages(bytes: Uint8Array, pages: number[], name = "Do
 
 async function copyToNew(src: PDFDocument, pages: number[]): Promise<Uint8Array> {
   const out = await PDFDocument.create();
-  const all = src.getPages();
-  // Kopierer via sidenes referanser, så en lenke mellom to sider som begge blir
-  // med, peker til sidens kopi (pdf-libs copyPages ville laget et ekstra duplikat).
   const copier = PDFObjectCopier.for(src.context, out.context);
+  copyInto(out, src, pages, copier);
+  const layers = new Layers(out);
+  layers.add(src, copier, null);
+  layers.finish();
+  return out.save();
+}
+
+/**
+ * Kopierer sidene via referansene deres, så en lenke mellom to sider som begge blir
+ * med, peker til sidens kopi (pdf-libs copyPages ville laget et ekstra duplikat av
+ * siden, og lenken ville pekt dit). Gir referansene til de nye sidene.
+ */
+function copyInto(out: PDFDocument, src: PDFDocument, pages: number[], copier: PDFObjectCopier): PDFRef[] {
+  const all = src.getPages();
   const refs = withoutOutsideLinks(src, pages, () => pages.map((i) => copier.copy(all[i].ref)));
   for (const ref of refs) out.addPage(PDFPage.of(out.context.lookup(ref) as PDFPageLeaf, ref, out));
-  return out.save();
+  return refs;
+}
+
+/**
+ * Lagene i en PDF, og om de er av eller på, står i katalogen og ikke på sidene. De må
+ * derfor tas med særskilt når sider kopieres; ellers blir lag som er slått av, synlige.
+ */
+class Layers {
+  private groups: PDFRef[] = [];
+  private off: PDFRef[] = [];
+  private lists: Record<"Order" | "AS" | "RBGroups" | "Locked", PDFArray>;
+
+  private readonly out: PDFDocument;
+
+  constructor(out: PDFDocument) {
+    this.out = out;
+    const list = () => out.context.obj([]) as PDFArray;
+    this.lists = { Order: list(), AS: list(), RBGroups: list(), Locked: list() };
+  }
+
+  /** `copier` er den som kopierte sidene, så lagene er de samme som sidene viser til. `title` samler dem i laglista. */
+  add(src: PDFDocument, copier: PDFObjectCopier, title: string | null): void {
+    const props = src.context.lookup(src.catalog.get(PDFName.of("OCProperties")));
+    if (!(props instanceof PDFDict)) return;
+    const array = (d: PDFDict | null, k: string) => {
+      const v = d?.lookup(PDFName.of(k));
+      return v instanceof PDFArray ? v : null;
+    };
+    const refs = (a: PDFArray | null) => (a?.asArray() ?? []).filter((x): x is PDFRef => x instanceof PDFRef);
+    const d = props.lookup(PDFName.of("D"));
+    const config = d instanceof PDFDict ? d : null;
+    const off = new Set(refs(array(config, "OFF")));
+    const on = new Set(refs(array(config, "ON")));
+    const base = config?.lookup(PDFName.of("BaseState"));
+    for (const g of refs(array(props, "OCGs"))) {
+      const copy = copier.copy(g);
+      this.groups.push(copy);
+      if (off.has(g) || (base === PDFName.of("OFF") && !on.has(g))) this.off.push(copy);
+    }
+    for (const k of ["Order", "AS", "RBGroups", "Locked"] as const) {
+      const v = array(config, k);
+      if (!v?.size()) continue;
+      const copy = copier.copy(v).asArray();
+      if (k === "Order" && title) this.lists[k].push(this.out.context.obj([PDFHexString.fromText(title), ...copy]));
+      else for (const x of copy) this.lists[k].push(x);
+    }
+  }
+
+  finish(): void {
+    if (!this.groups.length) return;
+    const ctx = this.out.context;
+    const d = ctx.obj({ OFF: this.off });
+    for (const [k, v] of Object.entries(this.lists)) if (v.size()) d.set(PDFName.of(k), v);
+    this.out.catalog.set(PDFName.of("OCProperties"), ctx.register(ctx.obj({ OCGs: this.groups, D: d })));
+  }
 }
 
 /**

@@ -28,6 +28,12 @@ export function gatherMerge(paths: string[], onMerged: (bytes: Uint8Array, sugge
   }, 700);
 }
 
+/** Legger filer til i sammenslåingen hvis dialogen er åpen (ellers false). */
+export function addToMerge(paths: string[]): boolean {
+  addToOpen?.(paths);
+  return !!addToOpen;
+}
+
 export function openMergeDialog(initial: string[], onMerged: (bytes: Uint8Array, suggestedPath: string) => void): void {
   const files = [...initial];
   const list = h("ol", { class: "file-list" });
@@ -76,7 +82,7 @@ export function openMergeDialog(initial: string[], onMerged: (bytes: Uint8Array,
   const mergeBtn = button("Slå sammen", "merge", async () => {
     const target = joinPath(dirName(files[0]), "Sammenslått.pdf");
     close();
-    const b = busy("Leser filer…");
+    const b = busy("Leser filer…", true);
     try {
       const loaded = [];
       for (let i = 0; i < files.length; i++) {

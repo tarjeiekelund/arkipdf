@@ -6,12 +6,13 @@ import { normalizeImage } from "./images";
 import { openExportDialog, type ExportFormat } from "./export";
 import { copyMarkupDoc, Markup, reorderMarkupDoc } from "./markup";
 import { copyMeasureDoc, Measure, reorderMeasureDoc } from "./measure";
-import { gatherMerge, openMergeDialog } from "./merge";
+import { addToMerge, gatherMerge, openMergeDialog } from "./merge";
 import { Organizer } from "./organize";
 import { loadPdf, pdfjs, ThumbCache, type PDFDocumentProxy } from "./pdf";
 import {
   baseName,
   confirmDialog,
+  fileStamp,
   isTauri,
   listScreens,
   onCloseRequested,
@@ -20,6 +21,7 @@ import {
   pickOffice,
   OFFICE_FILE,
   onLaunchFiles,
+  onWindowFocus,
   openFile,
   readSystemFont,
   openUrl,
@@ -77,6 +79,7 @@ const app: App = {
   },
   openPath: (path, opts) => openPath(path, opts),
   closeTab: (tab) => closeTab(tab),
+  tabFor: (path) => tabs.find((t) => !t.unsaved && samePath(t.path, path)),
   replaceContent: (tab, bytes, order, focus) => replaceContent(tab, bytes, order, focus),
   showCurrent: () => showCurrent(),
   updateTitle: () => updateTitle(),
@@ -379,17 +382,20 @@ const samePath = (a: string, b: string) => (isTauri ? a.toLowerCase() === b.toLo
 async function openPath(path: string, opts: OpenOptions = {}): Promise<void> {
   const { page: startPage, bytes: preloaded, unsaved = false, replace = false } = opts;
   if (!replace && !unsaved) {
-    const open = tabs.find((t) => !t.unsaved && samePath(t.path, path));
+    const open = app.tabFor(path);
     if (open) {
       activate(open);
+      await checkDisk();
       if (startPage !== undefined) viewer.goToPage(startPage);
       return;
     }
   }
+  if (organizer?.dirty && !(await confirmDialog(`Du har endringer i siderekkefølgen som ikke er tatt i bruk. Forkaste dem og åpne ${baseName(path)}?`))) return;
   closeOrganizer();
   const loading = h("div", { class: "loading" }, h("div", { class: "spinner" }), `Åpner ${baseName(path)}…`);
   content.replaceChildren(loading);
   try {
+    const stamp = unsaved ? null : await fileStamp(path);
     const file = preloaded ? { path, name: baseName(path), bytes: preloaded } : await openFile(path);
     const doc = await loadWithPassword(file.bytes, file.name);
     if (!doc) {
@@ -402,7 +408,7 @@ async function openPath(path: string, opts: OpenOptions = {}): Promise<void> {
     // En ny versjon av samme dokument beholder zoom og rotasjon; en ny fil får standard zoom.
     const z = store.get("zoom");
     const view = old ? { page, zoom: viewer.zoomMode, rotation: viewer.rotation } : { page, zoom: (z === "width" || z === "page" ? z : "auto") as ZoomMode, rotation: 0 };
-    const tab: OpenDoc = { ...file, doc, thumbs: new ThumbCache(doc, 320), unsaved, view, measure: null, markup: null, formsDirty: false, signed: !unsaved && isSigned(file.bytes), modified: false, pageHistory: [] };
+    const tab: OpenDoc = { ...file, doc, thumbs: new ThumbCache(doc, 320), unsaved, view, measure: null, markup: null, formsDirty: false, signed: !unsaved && isSigned(file.bytes), modified: false, stamp, pageHistory: [] };
     if (old && tabs.includes(old)) {
       tabs[tabs.indexOf(old)] = tab;
       old.thumbs.dispose();
@@ -436,6 +442,55 @@ function leaveCurrent(): void {
   current.doc.cleanup().catch(() => {});
 }
 
+let checking = false;
+/** Fila som er endret på disken mens fanen har noe ulagret, og som det er sagt fra om. */
+let warned = "";
+/**
+ * Er fila skrevet på nytt av et annet program (f.eks. en tegning som er eksportert igjen),
+ * lastes den nye utgaven inn. Har fanen noe som ikke er lagret, sies det bare fra.
+ */
+async function checkDisk(): Promise<void> {
+  const tab = current;
+  const idle = () => current === tab && !organizer && !presentation?.active && !document.querySelector(".backdrop");
+  if (checking || !tab?.stamp || tab.unsaved || !idle()) return;
+  checking = true;
+  try {
+    let stamp = await fileStamp(tab.path);
+    if (!stamp || stamp === tab.stamp) return;
+    // Vent til programmet er ferdig med å skrive den.
+    for (let i = 0; ; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      const now = await fileStamp(tab.path);
+      if (now === stamp) break;
+      if (!now || i > 10) return;
+      stamp = now;
+    }
+    if (!idle() || stamp === tab.stamp) return;
+    if (closeReasons(tab).length) {
+      if (warned === stamp) return;
+      warned = stamp;
+      toast(`«${tab.name}» er endret av et annet program. Du har endringer her som ikke er lagret, så den nye utgaven er ikke lastet inn. «Forkast» henter den.`, "info");
+      return;
+    }
+    const { bytes } = await openFile(tab.path);
+    // Halvferdig eller ødelagt: behold den som vises. (En kryptert fil spør om passordet igjen.)
+    const test = await loadPdf(bytes).catch((e) => e);
+    if (test instanceof Error && !(test instanceof pdfjs.PasswordException)) return;
+    if (!(test instanceof Error)) void test.loadingTask.destroy();
+    if (!idle() || closeReasons(tab).length) return;
+    const mode = modes.find((m) => m.active);
+    // Ingen kan bytte fane mens den nye utgaven settes inn.
+    const b = busy(`Laster inn ny utgave av ${tab.name}…`);
+    await openPath(tab.path, { page: viewer.current, bytes, replace: true }).finally(b.done);
+    if (mode && !mode.active) ({ measure: toggleMeasure, markup: toggleMarkup, textEdit: toggleTextEdit, redact: toggleRedact })[mode === measure ? "measure" : mode === markup ? "markup" : mode === textEdit ? "textEdit" : "redact"]();
+    toast(`«${tab.name}» er endret av et annet program. Den nye utgaven er lastet inn.`, "info");
+  } catch {
+    /* Ikke tilgjengelig nå (f.eks. nettverk): behold den som vises. */
+  } finally {
+    checking = false;
+  }
+}
+
 /** Viser en annen fane. */
 function activate(tab: OpenDoc): void {
   if (tab === current || organizer || presentation?.active) return;
@@ -443,6 +498,7 @@ function activate(tab: OpenDoc): void {
   current = tab;
   void updateTitle();
   showCurrent();
+  void checkDisk();
 }
 
 /** Lukker en fane (spør først hvis noe ikke er lagret). */
@@ -527,8 +583,10 @@ async function startPresentation(): Promise<void> {
   // Mål og markeringer som ikke er lagret ennå, vises også.
   const { doc, temporary } = await withPending(current);
   presentation = new Presentation(doc, viewer.rotation);
+  const shown = current;
   presentation.onExit = (page) => {
-    viewer.goToPage(page);
+    // Åpnes en ny fil under presentasjonen, er det den som vises etterpå.
+    if (current === shown) viewer.goToPage(page);
     viewer.el.focus();
     if (temporary) void doc.loadingTask.destroy();
   };
@@ -735,6 +793,8 @@ function closeOrganizer(): void {
 
 function startMerge(): void {
   if (organizer) return;
+  // Sammenslåingen leser fila fra disken.
+  if (current && isTauri && !current.unsaved && hasUnsaved(current)) toast(`«${current.name}» har endringer som ikke er lagret. Det er den lagrede utgaven som slås sammen.`, "info");
   openMergeDialog(current && isTauri && !current.unsaved ? [current.path] : [], showMerged);
 }
 
@@ -834,9 +894,9 @@ installKeyboard({
 
 onFilesDropped(
   (paths) => {
-    // Filene åpnes i hver sin fane (mens en dialog er åpen: i sammenslåingen, som før).
-    if (document.querySelector(".backdrop")) openMergeDialog(paths, showMerged);
-    else void openPaths(paths);
+    if (!paths.length) return toast("ArkiPDF kan ikke åpne denne filtypen. Den åpner PDF, bilder (JPG, PNG, WebP, GIF, BMP) og dokumenter fra Word, Excel og PowerPoint.", "error");
+    // Er sammenslåingen åpen, legges filene til der. Ellers åpnes de i hver sin fane.
+    if (!addToMerge(paths)) void openPaths(paths);
   },
   (on) => dropOverlay.classList.toggle("show", on),
 );
@@ -851,6 +911,8 @@ function openLaunched({ files, merge }: { files: string[]; merge: boolean }): vo
   if (merge && files.length) gatherMerge(files, showMerged);
   else void openPaths(files);
 }
+
+onWindowFocus(() => void checkDisk());
 
 showCurrent();
 // ArkiPDF kjører i ett vindu: filer som åpnes mens det er åpent, kommer via

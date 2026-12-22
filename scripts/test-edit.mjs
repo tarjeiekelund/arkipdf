@@ -1,5 +1,5 @@
 // Rask selvtest av edit.ts mot pdf-lib og pdf.js: node scripts/test-edit.mjs
-import { PDFDocument, StandardFonts } from "pdf-lib";
+import { PDFDict, PDFDocument, PDFName, PDFString, StandardFonts } from "pdf-lib";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import assert from "node:assert/strict";
 import { rearrangePages, mergePdfs, extractPages } from "../src/edit.ts";
@@ -159,3 +159,46 @@ console.log("uttrekk: OK");
   assert.equal(isSigned(new TextEncoder().encode("%PDF-1.7 1 0 obj << /Type /Sig /ByteRange [0 10 20 30] >>")), true);
 }
 console.log("bilder: OK");
+
+// Lag som er slått av, er fortsatt av etter sammenslåing og uttrekk, og lenker mellom sidene virker.
+{
+  const N = (s) => PDFName.of(s);
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const [on, off] = ["Vegger", "Skjult"].map((Name) => ctx.register(ctx.obj({ Type: "OCG", Name: PDFString.of(Name) })));
+  for (let i = 0; i < 2; i++) doc.addPage([300, 200]).node.set(N("Resources"), ctx.obj({ Properties: { A: on, B: off } }));
+  const [p1, p2] = doc.getPages();
+  p1.node.set(N("Annots"), ctx.obj([ctx.obj({ Type: "Annot", Subtype: "Link", Rect: [0, 0, 50, 50], Dest: [p2.ref, "Fit"] })]));
+  const props = (D) => doc.catalog.set(N("OCProperties"), ctx.obj({ OCGs: [on, off], D }));
+  props({ OFF: [off], Order: [on, off] });
+  const src = await doc.save();
+  props({ BaseState: "OFF", ON: [on] });
+  const src2 = await doc.save();
+  const layers = async (bytes) => [...(await (await getDocument({ data: bytes.slice() }).promise).getOptionalContentConfig())].map(([, g]) => `${g.name}:${g.visible}`);
+  assert.deepEqual(await layers(await extractPages(src, [1])), ["Vegger:true", "Skjult:false"]);
+  const merged = await mergePdfs([{ name: "a.pdf", bytes: src }, { name: "b.pdf", bytes: src2 }]);
+  assert.deepEqual(await layers(merged), ["Vegger:true", "Skjult:false", "Vegger:true", "Skjult:false"]);
+  const md2 = await getDocument({ data: merged.slice() }).promise;
+  const link = (await (await md2.getPage(3)).getAnnotations())[0];
+  assert.equal(await md2.getPageIndex(link.dest[0]), 3, "lenken peker til side 4");
+  const pageCount = (await PDFDocument.load(merged)).context.enumerateIndirectObjects().filter(([, o]) => o instanceof PDFDict && o.get(N("Type")) === N("Page")).length;
+  assert.equal(pageCount, 4, "ingen sider ligger dobbelt i fila");
+}
+
+// Sider som arver format, rotasjon og ressurser fra sidetreet, beholder dem når de flyttes.
+{
+  const N = (s) => PDFName.of(s);
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  doc.addPage();
+  const rootRef = doc.catalog.get(N("Pages"));
+  const mid = ctx.nextRef();
+  const kids = [0, 1].map(() => ctx.register(ctx.obj({ Type: "Page", Parent: mid })));
+  ctx.assign(mid, ctx.obj({ Type: "Pages", Parent: rootRef, Count: 2, Kids: kids, MediaBox: [0, 0, 777, 555], Rotate: 90, Resources: { Font: { F9: { Type: "Font" } } } }));
+  ctx.lookup(rootRef).set(N("Kids"), ctx.obj([mid]));
+  ctx.lookup(rootRef).set(N("Count"), ctx.obj(2));
+  const out = await PDFDocument.load(await rearrangePages(await doc.save(), [{ src: 1, rot: 0 }, { src: 0, rot: 90 }]));
+  const [q1, q2] = out.getPages();
+  assert.deepEqual([q1.getWidth(), q1.getHeight(), q1.getRotation().angle, q2.getRotation().angle], [777, 555, 90, 180]);
+  assert.ok(q1.node.Resources()?.toString().includes("F9"), "fontene følger med");
+}

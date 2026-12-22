@@ -5,7 +5,7 @@ import type { App, OpenDoc } from "./app";
 import { flattenForm } from "./edit";
 import { flattenSignatures } from "./markup-pdf";
 import { loadPdf, type PDFDocumentProxy } from "./pdf";
-import { baseName, confirmDialog, pickSavePath, writeFile } from "./platform";
+import { baseName, confirmDialog, fileStamp, pickSavePath, writeFile } from "./platform";
 import { rememberFile } from "./recent";
 import { writeRedactMarks } from "./redact-pdf";
 import { busy, button, errorMessage, h, toast } from "./ui";
@@ -64,10 +64,11 @@ export async function saveAnnotations(saveAs = false, suffix = " (endret)"): Pro
   if (!(await writeReviewChanges(tab))) return false;
   let path = tab.path;
   if (tab.unsaved || saveAs) {
-    const target = await pickSavePath(saveAs ? tab.path.replace(/\.pdf$/i, `${suffix}.pdf`) : path, tab.unsaved ? "Lagre PDF" : "Lagre som");
-    if (!target || c.current !== tab) return false;
+    const target = await pickTarget(tab, saveAs ? tab.path.replace(/\.pdf$/i, `${suffix}.pdf`) : path, tab.unsaved ? "Lagre PDF" : "Lagre som");
+    if (!target) return false;
     path = target;
-  } else if ((c.measure.dirty || c.markup.dirty || tab.modified) && !(await confirmSigned(tab))) return false;
+  } else if (!(await confirmChangedOnDisk(tab))) return false;
+  else if ((c.measure.dirty || c.markup.dirty || tab.modified) && !(await confirmSigned(tab))) return false;
   const page = c.viewer.current;
   const wasMeasuring = c.measure.active;
   const wasMarking = c.markup.active;
@@ -131,8 +132,8 @@ export async function saveFlattened(): Promise<void> {
   if (!tab) return;
   // Også forslag til sladding: en låst kopi er ofte den som sendes ut.
   if (!(await confirmUnlocked(c.redactor.pendingFor(tab.doc)))) return;
-  const target = await pickSavePath(tab.path.replace(/\.pdf$/i, " (låst).pdf"), "Lagre låst kopi");
-  if (!target || c.current !== tab) return;
+  const target = await pickTarget(tab, tab.path.replace(/\.pdf$/i, " (låst).pdf"), "Lagre låst kopi");
+  if (!target) return;
   const b = busy("Lagrer låst kopi…");
   try {
     let bytes = await bytesWithForms(tab);
@@ -176,17 +177,18 @@ export async function saveDoc(saveAs = false, suffix = " (endret)"): Promise<voi
   }
   if (!(await confirmUnlocked(unlocked))) return;
   if (tab.unsaved) return saveUnsaved();
-  if (!saveAs && !(await confirmSigned(tab))) return;
+  if (!saveAs && !((await confirmChangedOnDisk(tab)) && (await confirmSigned(tab)))) return;
   let target = tab.path;
   if (saveAs) {
-    const picked = await pickSavePath(tab.path.replace(/\.pdf$/i, `${suffix}.pdf`), "Lagre som");
-    if (!picked || c.current !== tab) return;
+    const picked = await pickTarget(tab, tab.path.replace(/\.pdf$/i, `${suffix}.pdf`), "Lagre som");
+    if (!picked) return;
     target = picked;
   }
   const b = busy("Lagrer…");
   try {
     const bytes = tab.bytes;
     await writeFile(target, bytes);
+    tab.stamp = await fileStamp(target);
     tab.path = target;
     tab.name = baseName(target);
     // Er dokumentet endret mens det ble skrevet, er den endringen ikke lagret.
@@ -227,6 +229,28 @@ export async function writeReviewChanges(tab: OpenDoc): Promise<boolean> {
   }
 }
 
+/**
+ * Velger hvor dokumentet skal lagres. En fil som er åpen i en annen fane, kan ikke
+ * velges: da ville den fanen vist noe annet enn det som ligger i fila.
+ */
+async function pickTarget(tab: OpenDoc, suggestion: string, title: string): Promise<string | null> {
+  const target = await pickSavePath(suggestion, title);
+  if (!target || c.current !== tab) return null;
+  const other = c.tabFor(target);
+  if (!other || other === tab) return target;
+  toast(`«${other.name}» er åpen i en annen fane. Lukk den først, eller velg et annet navn.`, "error");
+  return null;
+}
+
+/** Før fila overskrives: spør hvis et annet program har endret den siden den ble åpnet her. */
+async function confirmChangedOnDisk(tab: OpenDoc): Promise<boolean> {
+  const now = tab.stamp ? await fileStamp(tab.path) : null;
+  if (!now || now === tab.stamp) return true;
+  return confirmDialog(
+    `«${tab.name}» er endret av et annet program eller en annen person siden du åpnet den. Lagrer du nå, går de endringene tapt.\n\nOverskrive fila?\n\n(Velg «Nei» og bruk «Lagre som…» for å beholde begge.)`,
+  );
+}
+
 /** Forkaster endringene: lukker et ulagret dokument, eller laster fila på nytt. */
 export async function discardChanges(): Promise<void> {
   const tab = c.current;
@@ -240,11 +264,12 @@ export async function discardChanges(): Promise<void> {
 export async function saveUnsaved(): Promise<void> {
   const doc = c.current;
   if (!doc?.unsaved) return;
-  const target = await pickSavePath(doc.path, "Lagre PDF");
-  if (!target || c.current !== doc) return;
+  const target = await pickTarget(doc, doc.path, "Lagre PDF");
+  if (!target) return;
   const b = busy("Lagrer…");
   try {
     await writeFile(target, doc.bytes);
+    doc.stamp = await fileStamp(target);
     doc.path = target;
     doc.name = baseName(target);
     doc.unsaved = false;

@@ -30,6 +30,8 @@ export interface OpenDoc {
   signed: boolean;
   /** Sidene er flyttet eller slettet siden fila ble lagret; endringen finnes bare i minnet. */
   modified: boolean;
+  /** Utgaven av fila på disken som er lest eller skrevet (se `fileStamp`); null når den er ukjent. */
+  stamp: string | null;
   /** Tidligere versjoner av dokumentet, for å angre sideendringer (Ctrl+Z). */
   pageHistory: Array<{ bytes: Uint8Array; measure: MeasureDoc | null; markup: MarkupDoc | null; redact: RedactState; modified: boolean }>;
 }
@@ -56,6 +58,8 @@ export interface App {
   readonly current: OpenDoc | null;
   openPath(path: string, opts?: OpenOptions): Promise<void>;
   closeTab(tab: OpenDoc): Promise<void>;
+  /** Fanen som har fila åpen, hvis noen. */
+  tabFor(path: string): OpenDoc | undefined;
   /** Bytter ut innholdet i fanen (sideendringer, sladding …); Ctrl+Z angrer. */
   replaceContent(tab: OpenDoc, bytes: Uint8Array, order: number[], focus: number): Promise<void>;
   showCurrent(): void;

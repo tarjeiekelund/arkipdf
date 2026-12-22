@@ -144,8 +144,8 @@ export function modal(title: string, body: HTMLElement, actions: HTMLElement[], 
   return close;
 }
 
-/** Heldekkende fremdriftsindikator for lengre jobber. */
-export function busy(message: string): { update: (msg: string, fraction?: number) => void; done: () => void; cancelled: () => boolean } {
+/** Heldekkende fremdriftsindikator for lengre jobber. «Avbryt» vises bare når jobben kan avbrytes (`cancellable`). */
+export function busy(message: string, cancellable = false): { update: (msg: string, fraction?: number) => void; done: () => void; cancelled: () => boolean } {
   let cancelled = false;
   const text = h("div", { class: "busy-text" }, message);
   const bar = h("div", { class: "busy-bar" }, h("div"));
@@ -153,7 +153,7 @@ export function busy(message: string): { update: (msg: string, fraction?: number
     cancelled = true;
     cancel.disabled = true;
   });
-  const el = h("div", { class: "backdrop busy" }, h("div", { class: "modal small" }, text, bar, h("footer", {}, cancel)));
+  const el = h("div", { class: "backdrop busy" }, h("div", { class: "modal small" }, text, bar, cancellable ? h("footer", {}, cancel) : null));
   document.body.append(el);
   return {
     update(msg, fraction) {

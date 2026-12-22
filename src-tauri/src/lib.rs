@@ -34,7 +34,14 @@ fn write_file(request: Request<'_>) -> Result<(), String> {
         return Err("Forventet rå bytes".into());
     };
 
-    write_safely(Path::new(&path), bytes).map_err(|e| format!("Kunne ikke lagre {path}: {e}"))
+    write_safely(Path::new(&path), bytes).map_err(|e| {
+        // 5: ingen tilgang, 32/33: i bruk (Windows). Det vanligste er at fila er åpen i Acrobat.
+        if e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32 | 33)) {
+            format!("{path} er åpen i et annet program eller skrivebeskyttet. Lukk den der, eller bruk «Lagre som…» med et annet navn.")
+        } else {
+            format!("{path}: {e}")
+        }
+    })
 }
 
 /// Skriver til en midlertidig fil ved siden av og bytter den inn når alt er på
@@ -57,6 +64,15 @@ fn write_safely(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Kjennetegn på utgaven av fila som ligger på disken (tid og størrelse), så appen ser
+/// om et annet program har skrevet den på nytt. None når fila ikke finnes.
+#[tauri::command]
+async fn file_stamp(path: String) -> Option<String> {
+    let m = fs::metadata(path).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}", t.as_nanos(), m.len()))
 }
 
 /// Hvilke av stiene som finnes fra før (for å spørre før filer overskrives).
@@ -213,7 +229,7 @@ pub fn run() {
                 *window.state::<Windows>().focused.lock().unwrap() = window.label().to_string();
             }
         })
-        .invoke_handler(tauri::generate_handler![read_file, write_file, existing_files, startup_files, open_window, read_font, convert_office])
+        .invoke_handler(tauri::generate_handler![read_file, write_file, file_stamp, existing_files, startup_files, open_window, read_font, convert_office])
         .run(context)
         .expect("ArkiPDF kunne ikke starte");
 }

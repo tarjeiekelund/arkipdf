@@ -40,7 +40,7 @@ export function openShrinkDialog(bytes: Uint8Array, name: string, onDone: (out: 
     const preset = (body.querySelector("input:checked") as HTMLInputElement).value as Preset;
     lastPreset = preset;
     close();
-    const b = busy("Leser dokumentet…");
+    const b = busy("Leser dokumentet…", true);
     await nextFrame();
     try {
       const { bytes: out, stats } = await compressPdf(bytes, PRESETS[preset], browserCodec, (done, total) => {

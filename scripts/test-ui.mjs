@@ -469,6 +469,102 @@ try {
     });
     await p.close();
   }
+  // Tastene, filslipp og filer som endres av andre programmer.
+  {
+    const p = await openApp(1366);
+    const dialogs = [];
+    let answer = false;
+    p.on("dialog", (d) => {
+      dialogs.push(d.message());
+      void (answer ? d.accept() : d.dismiss());
+    });
+    const make = async (texts) => {
+      const d = await PDFDocument.create();
+      for (const t of texts) d.addPage([595, 842]).drawText(t, { x: 60, y: 760, size: 14 });
+      return [...(await d.save())];
+    };
+    const drop = (name, bytes) =>
+      p.evaluate(
+        ([n, b]) => {
+          const t = new DataTransfer();
+          t.items.add(new File([new Uint8Array(b)], n));
+          window.dispatchEvent(new DragEvent("drop", { dataTransfer: t, bubbles: true, cancelable: true }));
+        },
+        [name, bytes],
+      );
+    const text = async () => (await spans(p)).map((x) => x.t).join(" ");
+    await check("Ctrl+R og de andre nettlesertastene laster ikke appen på nytt", async () => {
+      await p.evaluate(() => {
+        window.__keys = {};
+        window.addEventListener("keydown", (e) => setTimeout(() => (window.__keys[e.key] = e.defaultPrevented)));
+      });
+      for (const k of ["Control+r", "Control+j", "F7", "Alt+ArrowLeft"]) await p.keyboard.press(k);
+      await p.waitForTimeout(100);
+      const keys = await p.evaluate(() => window.__keys);
+      assert.deepEqual([keys.r, keys.j, keys.F7, keys.ArrowLeft], [true, true, true, true]);
+    });
+    await drop("tegning.pdf", await make(["Gammel utgave", "Side to", "Side tre"]));
+    await p.waitForTimeout(1200);
+    await check("PageDown virker etter klikk på en knapp og en miniatyr", async () => {
+      const top = () => p.$eval(".viewer", (e) => e.scrollTop);
+      await p.click('.toolbar button[title*="Zoom inn"]');
+      await p.waitForTimeout(300);
+      const a = await top();
+      await p.keyboard.press("PageDown");
+      await p.waitForTimeout(300);
+      assert.ok((await top()) > a + 200, "etter knapp");
+      await p.click(".thumb-item");
+      await p.waitForTimeout(300);
+      const b = await top();
+      await p.keyboard.press("PageDown");
+      await p.waitForTimeout(300);
+      assert.ok((await top()) > b + 200, "etter miniatyr");
+      await p.click(".thumb-item");
+      await p.waitForTimeout(500);
+    });
+    await check("Fil som er skrevet på nytt av et annet program, lastes inn", async () => {
+      await drop("tegning.pdf", await make(["Ny utgave", "Side to", "Side tre"]));
+      await p.waitForTimeout(2500);
+      const t = await text();
+      assert.ok(t.includes("Ny utgave") && !t.includes("Gammel"), t);
+      assert.equal(await p.locator(".doc-tab").count(), 2, "samme fane");
+    });
+    await check("… men ikke over noe som ikke er lagret, og lagring spør først", async () => {
+      await p.click(".thumb-item:nth-of-type(3)");
+      await p.keyboard.press("Delete");
+      await p.waitForTimeout(1200);
+      await drop("tegning.pdf", await make(["Tredje utgave", "Side to", "Side tre"]));
+      await p.waitForTimeout(2000);
+      assert.ok(!(await text()).includes("Tredje utgave"));
+      assert.equal(await p.locator(".thumb-item").count(), 2, "endringen er i behold");
+      await p.keyboard.press("Control+s");
+      await p.waitForTimeout(500);
+      assert.ok(dialogs.at(-1)?.includes("endret av et annet program"), String(dialogs.at(-1)));
+      assert.ok(await p.isVisible(".unsaved-bar"), "ikke lagret");
+    });
+    await check("Slippe filer på sammenslåingen legger dem til der", async () => {
+      const [chooser] = await Promise.all([p.waitForEvent("filechooser"), p.keyboard.press("Control+m")]);
+      await chooser.setFiles(file);
+      await p.waitForSelector(".file-list li");
+      await drop("b.pdf", await make(["B"]));
+      await p.waitForTimeout(400);
+      assert.equal(await p.locator(".backdrop").count(), 1, "én dialog");
+      assert.equal(await p.locator(".file-list li").count(), 2);
+      await p.keyboard.press("Escape");
+    });
+    await check("Åpne en fil mens siderekkefølgen er endret: spør først", async () => {
+      await p.keyboard.press("Control+k");
+      await p.waitForSelector(".organizer .card");
+      await p.click(".organizer .card");
+      await p.keyboard.press("Delete");
+      const n = dialogs.length;
+      await drop("c.pdf", await make(["C"]));
+      await p.waitForTimeout(500);
+      assert.equal(dialogs.length, n + 1);
+      assert.ok(await p.isVisible(".organizer"), "sorteringen er i behold");
+    });
+    await p.close();
+  }
 } finally {
   await browser.close();
   await server.close();
