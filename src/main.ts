@@ -129,23 +129,37 @@ markup.onSaveLocked = () => saveFlattened();
 function toggleMeasure(): void {
   closeModes(measure);
   measure.toggle();
+  if (measure.active) void warnProtected();
 }
 
 function toggleMarkup(): void {
   closeModes(markup);
   markup.toggle();
+  if (markup.active) void warnProtected();
 }
 
 function toggleTextEdit(): void {
   closeModes(textEdit);
   textEdit.toggle();
+  if (textEdit.active) void warnProtected();
 }
 
 function toggleRedact(): void {
   closeModes(redactor);
   redactor.toggle();
+  if (redactor.active) void warnProtected();
 }
 
+
+/** Dokumenter det er sagt fra om (se `warnProtected`). */
+const warnedProtected = new WeakSet<PDFDocumentProxy>();
+/** En kryptert PDF kan ikke skrives med endringer. Si fra når et verktøy åpnes, ikke først når det lagres. */
+async function warnProtected(): Promise<void> {
+  const doc = current?.doc;
+  if (!doc || warnedProtected.has(doc) || !(await doc.getPermissions().catch(() => null))) return;
+  warnedProtected.add(doc);
+  if (current?.doc === doc) toast("Denne PDF-en er passordbeskyttet eller låst for endring. Du kan måle og merke i den, men det kan ikke lagres i fila.", "error");
+}
 
 /** Lukker de andre verktøyene (bare ett er på om gangen). */
 function closeModes(keep?: Mode): void {

@@ -587,6 +587,26 @@ try {
     });
     await p.close();
   }
+  // Låst PDF (kryptert, uten passord for å åpne): si fra når målingen starter, og bare da.
+  {
+    const locked = "JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgPDQxM2NmZjRjYTc+Cj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9UeXBlIC9QYWdlcwovQ291bnQgMwovS2lkcyBbIDQgMCBSIDUgMCBSIDYgMCBSIF0KPj4KZW5kb2JqCjMgMCBvYmoKPDwKL1R5cGUgL0NhdGFsb2cKL1BhZ2VzIDIgMCBSCj4+CmVuZG9iago0IDAgb2JqCjw8Ci9UeXBlIC9QYWdlCi9SZXNvdXJjZXMgPDwKPj4KL01lZGlhQm94IFsgMC4wIDAuMCAzMDAgNDAwIF0KL1BhcmVudCAyIDAgUgo+PgplbmRvYmoKNSAwIG9iago8PAovVHlwZSAvUGFnZQovUmVzb3VyY2VzIDw8Cj4+Ci9NZWRpYUJveCBbIDAuMCAwLjAgMzAwIDQwMCBdCi9QYXJlbnQgMiAwIFIKPj4KZW5kb2JqCjYgMCBvYmoKPDwKL1R5cGUgL1BhZ2UKL1Jlc291cmNlcyA8PAo+PgovTWVkaWFCb3ggWyAwLjAgMC4wIDMwMCA0MDAgXQovUGFyZW50IDIgMCBSCj4+CmVuZG9iago3IDAgb2JqCjw8Ci9WIDIKL1IgMwovTGVuZ3RoIDEyOAovUCA0Mjk0OTY3MjkyCi9GaWx0ZXIgL1N0YW5kYXJkCi9PIDwyM2Q1MWJiODA4MWFiZGU0MTJkNTFkYmY5MDE3Y2NhYTMxZTc3NjJkNDU3MGRhYmUyNGIzMmUyNzRlNmJlMTA4PgovVSA8MmQ2MTU3MzQxYzk2NzMzOGZhYzQ4ZTkwMTNhMmRmOTIyOGJmNGU1ZTRlNzU4YTQxNjQwMDRlNTZmZmZhMDEwOD4KPj4KZW5kb2JqCnhyZWYKMCA4CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxNSAwMDAwMCBuIAowMDAwMDAwMDU5IDAwMDAwIG4gCjAwMDAwMDAxMzAgMDAwMDAgbiAKMDAwMDAwMDE3OSAwMDAwMCBuIAowMDAwMDAwMjczIDAwMDAwIG4gCjAwMDAwMDAzNjcgMDAwMDAgbiAKMDAwMDAwMDQ2MSAwMDAwMCBuIAp0cmFpbGVyCjw8Ci9TaXplIDgKL1Jvb3QgMyAwIFIKL0luZm8gMSAwIFIKL0lEIFsgPDM4MzMzNTY0MzQ2NDMxMzczMTM0NjEzNTM2MzM2MjM5Mzk2NDYxNjEzNzMwMzkzNTYyMzk2NjYzMzEzNDMxMzg+IDwzODMzMzU2NDM0NjQzMTM3MzEzNDYxMzUzNjMzNjIzOTM5NjQ2MTYxMzczMDM5MzU2MjM5NjY2MzMxMzQzMTM4PiBdCi9FbmNyeXB0IDcgMCBSCj4+CnN0YXJ0eHJlZgo2NzYKJSVFT0YK";
+    const p = await openApp(1366);
+    await check("Låst PDF: varsel når et verktøy åpnes", async () => {
+      await p.keyboard.press("m");
+      await p.waitForTimeout(400);
+      assert.equal(await p.locator('#toast.show:has-text("låst for endring")').count(), 0, "ikke for vanlige filer");
+      await p.keyboard.press("m");
+      await p.evaluate((b64) => {
+        const t = new DataTransfer();
+        t.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "last.pdf"));
+        window.dispatchEvent(new DragEvent("drop", { dataTransfer: t, bubbles: true, cancelable: true }));
+      }, locked);
+      await p.waitForTimeout(1000);
+      await p.keyboard.press("m");
+      await p.waitForSelector('#toast.show:has-text("låst for endring")', { timeout: 3000 });
+    });
+    await p.close();
+  }
 } finally {
   await browser.close();
   await server.close();
