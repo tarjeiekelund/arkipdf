@@ -292,6 +292,31 @@ try {
       await p.mouse.up();
       await p.waitForTimeout(200);
     };
+    // Røde piksler på siden og på miniatyren. Windows gir tekst fargede kanter (ClearType), så
+    // siden måles først uten merker. En ramme gir flere hundre piksler til.
+    // Merkene i fila tegnes ikke på siden; det er merkingene i verktøyet som vises.
+    const redPixels = () =>
+      p.$eval(".page canvas", (c) => {
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 1] < 90 && d[i + 2] < 90) n++;
+        return n;
+      });
+    const thumbRed = () =>
+      p.$eval(".thumb-item img", async (img) => {
+        await img.decode().catch(() => {});
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 170 && d[i + 1] < 110 && d[i + 2] < 110) n++;
+        return n;
+      });
+    const clean = { page: await redPixels(), thumb: await thumbRed() };
+    const noFrame = (n, before, msg) => assert.ok(Math.abs(n - before) <= 20, `${msg} (${n} røde piksler, ${before} før merking)`);
     await check(`Sladding til vurdering spør bare første gang${kind}`, async () => {
       await p.click('.tb-modes button:has-text("Sladd")');
       await p.waitForTimeout(900);
@@ -316,37 +341,16 @@ try {
       assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 2, "begge områdene står i forslaget");
     });
     await check(`Fjernet forslag forsvinner med en gang${kind}`, async () => {
-      // Merkene i fila tegnes ikke på siden; det er merkingene i verktøyet som vises.
-      const redPixels = () =>
-        p.$eval(".page canvas", (c) => {
-          const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
-          let n = 0;
-          for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 1] < 90 && d[i + 2] < 90) n++;
-          return n;
-        });
       await p.waitForTimeout(800);
-      assert.equal(await redPixels(), 0, "ingen røde rammer tegnet fra fila");
+      noFrame(await redPixels(), clean.page, "ingen røde rammer tegnet fra fila");
       // Miniatyren: tegnet uten merkene fra fila, med merkingene som rammer over.
-      const thumbRed = () =>
-        p.$eval(".thumb-item img", async (img) => {
-          await img.decode().catch(() => {});
-          const c = document.createElement("canvas");
-          c.width = img.naturalWidth;
-          c.height = img.naturalHeight;
-          const ctx = c.getContext("2d");
-          ctx.drawImage(img, 0, 0);
-          const d = ctx.getImageData(0, 0, c.width, c.height).data;
-          let n = 0;
-          for (let i = 0; i < d.length; i += 4) if (d[i] > 170 && d[i + 1] < 110 && d[i + 2] < 110) n++;
-          return n;
-        });
       await p.waitForTimeout(800);
-      assert.equal(await thumbRed(), 0, "miniatyren har ingen rammer fra fila");
+      noFrame(await thumbRed(), clean.thumb, "miniatyren har ingen rammer fra fila");
       assert.equal(await p.$$eval(".thumb-item .thumb-mark", (e) => e.length), 2, "to rammer på miniatyren");
       await p.click('.redact-bar button:has-text("Fjern alle")');
       await p.waitForTimeout(200);
       assert.equal(await p.$$eval(".redact-mark", (e) => e.length), 0);
-      assert.equal(await redPixels(), 0, "ingen røde rammer igjen");
+      noFrame(await redPixels(), clean.page, "ingen røde rammer igjen");
       assert.equal(await p.$$eval(".thumb-item .thumb-mark", (e) => e.length), 0, "ingen rammer igjen på miniatyren");
       assert.ok(await p.isVisible(".unsaved-bar"), "fjerningen må lagres");
     });
